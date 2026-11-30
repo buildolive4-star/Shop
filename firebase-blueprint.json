@@ -1,0 +1,278 @@
+{
+  "entities": {
+    "Shop": {
+      "title": "Shop",
+      "description": "A retail shop or branch with multi-user membership, tax configuration, and receipt details.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of the shop owner." },
+        "ownerEmail": { "type": "string", "description": "Email of the shop owner." },
+        "adminUids": { "type": "array", "description": "Bounded list of Admin UIDs (max 10)." },
+        "memberUids": { "type": "array", "description": "Bounded list of authorized member UIDs (max 30)." },
+        "staffEmails": { "type": "array", "description": "Bounded list of invited staff emails (max 30)." },
+        "shopName": { "type": "string", "description": "Official shop display name." },
+        "branchName": { "type": "string", "description": "Branch name for multi-branch support." },
+        "address": { "type": "string", "description": "Shop address shown on printed invoices." },
+        "phone": { "type": "string", "description": "Shop contact number shown on invoices." },
+        "gstin": { "type": "string", "description": "Optional GSTIN registration number." },
+        "taxPercent": { "type": "number", "description": "Default tax percentage applied to bills." },
+        "logoUrl": { "type": "string", "description": "Optional logo image URI." },
+        "active": { "type": "boolean", "description": "Whether the shop branch is active." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["ownerUid", "ownerEmail", "adminUids", "memberUids", "staffEmails", "shopName", "branchName", "address", "phone", "gstin", "taxPercent", "active", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Product category with Hindi and English names.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "nameEn": { "type": "string" },
+        "nameHi": { "type": "string" },
+        "iconName": { "type": "string" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "nameEn", "nameHi", "iconName", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Inventory item with purchase/selling price, stock alerts, and bilingual search keywords.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "nameHi": { "type": "string" },
+        "searchKeywords": { "type": "array" },
+        "categoryId": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "sku": { "type": "string" },
+        "purchasePrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "unit": { "type": "string" },
+        "stockQuantity": { "type": "number" },
+        "minStockAlert": { "type": "number" },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE", "OUT_OF_STOCK"] },
+        "imageUri": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "name", "nameHi", "searchKeywords", "categoryId", "categoryName", "sku", "purchasePrice", "sellingPrice", "unit", "stockQuantity", "minStockAlert", "status", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Shop customer profile with purchase totals and Udhaar/credit balance.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "mobile": { "type": "string" },
+        "totalPurchases": { "type": "integer" },
+        "totalAmountSpent": { "type": "number" },
+        "udhaarBalance": { "type": "number" },
+        "notes": { "type": "string" },
+        "lastPurchaseAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "name", "mobile", "totalPurchases", "totalAmountSpent", "udhaarBalance", "createdAt", "updatedAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Family member or staff operator profile with role, permissions, and activity stats.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "mobile": { "type": "string" },
+        "username": { "type": "string" },
+        "email": { "type": "string" },
+        "photoUri": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "STAFF", "OWNER"] },
+        "permissions": { "type": "array" },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "billsCreatedCount": { "type": "integer" },
+        "totalSalesAmount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "name", "mobile", "username", "role", "permissions", "status", "billsCreatedCount", "totalSalesAmount", "createdAt", "updatedAt"]
+    },
+    "Bill": {
+      "title": "Bill",
+      "description": "Customer bill request and approved invoice with line items, pricing, taxes, payments, and version counter.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "billNumber": { "type": "string" },
+        "version": { "type": "integer" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerMobile": { "type": "string" },
+        "staffId": { "type": "string" },
+        "staffName": { "type": "string" },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "taxPercent": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "UPI", "CARD", "BANK_TRANSFER", "CREDIT_UDHAAR"] },
+        "paymentStatus": { "type": "string", "enum": ["PAID", "UNPAID", "PARTIAL"] },
+        "status": { "type": "string", "enum": ["PENDING_APPROVAL", "PENDING_PRICE", "APPROVED", "REJECTED", "CORRECTION_NEEDED"] },
+        "hasPendingPrices": { "type": "boolean" },
+        "adminNotes": { "type": "string" },
+        "staffNotes": { "type": "string" },
+        "approvedBy": { "type": "string" },
+        "approvedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "createdByUid", "billNumber", "version", "customerId", "customerName", "customerMobile", "staffId", "staffName", "items", "subtotal", "discount", "taxPercent", "taxAmount", "grandTotal", "paidAmount", "paymentMethod", "paymentStatus", "status", "hasPendingPrices", "adminNotes", "staffNotes", "createdAt", "updatedAt"]
+    },
+    "BillVersion": {
+      "title": "BillVersion",
+      "description": "Immutable historical version snapshot of an approved or revised bill.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "billId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "version": { "type": "integer" },
+        "billNumber": { "type": "string" },
+        "customerName": { "type": "string" },
+        "staffName": { "type": "string" },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "status": { "type": "string" },
+        "adminNotes": { "type": "string" },
+        "editedByName": { "type": "string" },
+        "changeSummary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "billId", "memberUids", "version", "billNumber", "customerName", "staffName", "items", "subtotal", "discount", "taxAmount", "grandTotal", "status", "adminNotes", "editedByName", "changeSummary", "createdAt"]
+    },
+    "PendingPriceRequest": {
+      "title": "PendingPriceRequest",
+      "description": "Unknown product price request submitted by staff for admin pricing and catalog linking.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "requestedByUid": { "type": "string" },
+        "billId": { "type": "string" },
+        "billNumber": { "type": "string" },
+        "lineId": { "type": "string" },
+        "productName": { "type": "string" },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string" },
+        "staffName": { "type": "string" },
+        "resolvedPrice": { "type": "number" },
+        "linkedProductId": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerUid", "memberUids", "requestedByUid", "billId", "billNumber", "lineId", "productName", "quantity", "unit", "staffName", "resolvedPrice", "linkedProductId", "status", "createdAt", "updatedAt"]
+    },
+    "ShopNotification": {
+      "title": "ShopNotification",
+      "description": "Real-time notification event for bill requests, approvals, pending prices, payments, and low stock.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "type": { "type": "string", "enum": ["NEW_BILL_REQUEST", "PRICE_PENDING", "BILL_APPROVED", "BILL_REJECTED", "BILL_UPDATED", "PAYMENT_RECEIVED", "LOW_STOCK_ALERT"] },
+        "targetRole": { "type": "string", "enum": ["ADMIN", "STAFF", "OWNER", "ALL"] },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "billId": { "type": "string" },
+        "billNumber": { "type": "string" },
+        "customerName": { "type": "string" },
+        "amount": { "type": "number" },
+        "readStatus": { "type": "string", "enum": ["UNREAD", "READ"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "memberUids", "type", "targetRole", "title", "message", "billId", "billNumber", "customerName", "amount", "readStatus", "createdAt", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Immutable audit log entry for every shop action.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string", "enum": ["ADMIN", "STAFF", "OWNER"] },
+        "actionType": { "type": "string" },
+        "summary": { "type": "string" },
+        "targetId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "memberUids", "actorUid", "actorName", "actorRole", "actionType", "summary", "targetId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Root shop/branch tenant document."
+    },
+    "/shops/{shopId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Shop product categories."
+    },
+    "/shops/{shopId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Shop product catalog and stock levels."
+    },
+    "/shops/{shopId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer directory and Udhaar ledger."
+    },
+    "/shops/{shopId}/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Family/staff accounts and permissions."
+    },
+    "/shops/{shopId}/bills/{billId}": {
+      "schema": { "$ref": "#/entities/Bill" },
+      "description": "Customer bills and approval workflow."
+    },
+    "/shops/{shopId}/bills/{billId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/BillVersion" },
+      "description": "Immutable historical bill versions."
+    },
+    "/shops/{shopId}/pendingPrices/{requestId}": {
+      "schema": { "$ref": "#/entities/PendingPriceRequest" },
+      "description": "Unknown item pricing requests from staff to admin."
+    },
+    "/shops/{shopId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/ShopNotification" },
+      "description": "In-app notifications for staff and admin."
+    },
+    "/shops/{shopId}/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Immutable activity audit log."
+    }
+  }
+}

@@ -1,0 +1,103 @@
+name: Build Smart Shop APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    name: Build & Upload Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.3.1
+
+      - name: Restore debug keystore
+        run: |
+          if [ -f "debug.keystore.base64" ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+            echo "Restored debug.keystore from debug.keystore.base64"
+          elif [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated fallback debug.keystore"
+          fi
+
+      - name: Configure google-services.json from GitHub Secret
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            python3 - <<'PY'
+          import base64, json, os, sys
+
+          raw = os.environ["GOOGLE_SERVICES_JSON"].strip()
+          if raw.startswith("{"):
+              content = raw
+          else:
+              try:
+                  content = base64.b64decode(raw).decode("utf-8")
+              except Exception as exc:
+                  print(f"ERROR: GOOGLE_SERVICES_JSON is neither valid JSON nor valid Base64: {exc}", file=sys.stderr)
+                  sys.exit(1)
+
+          try:
+              json.loads(content)
+          except Exception as exc:
+              print(f"ERROR: Decoded GOOGLE_SERVICES_JSON is not valid JSON: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          with open("app/google-services.json", "w", encoding="utf-8") as f:
+              f.write(content)
+          print("Successfully wrote app/google-services.json from GitHub Secret.")
+          PY
+          elif [ -f "app/google-services.json" ]; then
+            echo "Using existing app/google-services.json from repository."
+          else
+            echo "::error::Missing app/google-services.json! Add the GOOGLE_SERVICES_JSON secret in GitHub Repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare APK for download
+        run: |
+          mkdir -p release-artifacts
+          cp app/build/outputs/apk/debug/app-debug.apk release-artifacts/SmartShop-debug.apk
+
+      - name: Upload Smart Shop APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartShop-APK
+          path: release-artifacts/SmartShop-debug.apk
+          retention-days: 30
+          if-no-files-found: error
