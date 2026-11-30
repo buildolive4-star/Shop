@@ -6,10 +6,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -60,15 +63,24 @@ fun SmartShopAppRoot() {
     val language by prefs.languageFlow.collectAsStateWithLifecycle(initialValue = AppLanguage.HINDI)
     val themeMode by prefs.themeModeFlow.collectAsStateWithLifecycle(initialValue = ThemeMode.LIGHT)
 
-    val auth = Firebase.auth
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val auth = remember { Firebase.auth }
+    val authFlow = remember(auth) { auth.authStateFlow() }
+    var currentUser by remember { mutableStateOf(auth.currentUser) }
+
+    LaunchedEffect(authFlow) {
+        authFlow.collect { user ->
+            currentUser = user
+        }
+    }
 
     SmartShopTheme(themeMode = themeMode) {
         CompositionLocalProvider(LocalAppLanguage provides language) {
             val user = currentUser
             if (user == null) {
                 AuthScreen(
-                    onAuthSuccess = { /* authStateFlow updates automatically */ },
+                    onAuthSuccess = { signedInUser ->
+                        currentUser = signedInUser
+                    },
                     onLanguageChange = { lang -> scope.launch { prefs.setLanguage(lang) } }
                 )
             } else {
@@ -96,7 +108,9 @@ fun SmartShopAppRoot() {
                     MainShopShell(
                         viewModel = vm,
                         onSignOut = {
-                            signOutUser(credentialManager, scope)
+                            signOutUser(credentialManager, scope) {
+                                currentUser = null
+                            }
                         }
                     )
                 }

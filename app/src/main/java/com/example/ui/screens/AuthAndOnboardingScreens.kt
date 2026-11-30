@@ -56,6 +56,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.HourglassTop
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.OutlinedButton
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.firebase.attemptAutoSignIn
@@ -63,10 +67,11 @@ import com.example.firebase.onGoogleSignInClicked
 import com.example.util.AppLanguage
 import com.example.util.LocalAppLanguage
 import com.example.util.tr
+import com.google.firebase.auth.FirebaseUser
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit,
+    onAuthSuccess: (FirebaseUser) -> Unit,
     onLanguageChange: (AppLanguage) -> Unit
 ) {
     val context = LocalContext.current
@@ -230,17 +235,22 @@ fun AuthScreen(
                     onGoogleSignInClicked(
                         context = context,
                         credentialManager = credentialManager,
-                        onAuthSuccess = {
+                        onAuthSuccess = { signedInUser ->
                             isLoading = false
-                            onAuthSuccess()
+                            onAuthSuccess(signedInUser)
                         },
                         onAuthError = { msg ->
                             isLoading = false
                             errorMsg = msg
                         },
                         scope = scope,
-                        onAuthCancelled = {
+                        onAuthCancelled = { msg ->
                             isLoading = false
+                            errorMsg = tr(
+                                lang,
+                                msg,
+                                "Google लॉगिन पूरा नहीं हो सका। कृपया अपना Google अकाउंट चुनें या इंटरनेट चेक करके दोबारा प्रयास करें।"
+                            )
                         }
                     )
                 },
@@ -472,6 +482,93 @@ fun OnboardingShopScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StaffAccessPendingScreen(
+    userEmail: String,
+    userName: String,
+    isBusy: Boolean,
+    onRefresh: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    val lang = LocalAppLanguage.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.widthIn(max = 460.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(60.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.HourglassTop,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+                Text(
+                    text = tr(lang, "Staff Access Pending", "स्टाफ एक्सेस की प्रतीक्षा"),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = tr(
+                        lang,
+                        "Signed in as ${userName.ifBlank { userEmail }} ($userEmail).\n\nOnly authorized Admins (daroo9009@gmail.com or buildolive4@gmail.com) can create shops and grant Staff access. Ask your Admin to add your email in Staff Management, then tap Refresh.",
+                        "आप $userEmail से लॉगिन हैं।\n\nकेवल अधिकृत एडमिन (daroo9009@gmail.com या buildolive4@gmail.com) ही नई दुकान बना सकते हैं और आपको स्टाफ के रूप में जोड़ सकते हैं। एडमिन द्वारा आपका ईमेल जोड़ने के बाद 'दोबारा चेक करें' दबाएँ।"
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onRefresh,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("refresh_staff_access_btn")
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(tr(lang, "Refresh Access", "दोबारा चेक करें"), fontWeight = FontWeight.Bold)
+                    }
+                }
+                OutlinedButton(
+                    onClick = onSignOut,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("pending_staff_signout_btn")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(tr(lang, "Switch Google Account", "दूसरा अकाउंट चुनें"))
                 }
             }
         }

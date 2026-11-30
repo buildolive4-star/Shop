@@ -22,18 +22,21 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.PendingActions
 import androidx.compose.material.icons.filled.PriceChange
 import androidx.compose.material.icons.filled.Reply
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -62,6 +65,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.AiBillAuditResult
 import com.example.data.Bill
 import com.example.data.BillLineItem
 import com.example.data.BillStatus
@@ -70,6 +74,7 @@ import com.example.data.PaymentMethod
 import com.example.data.PaymentStatus
 import com.example.data.PendingPriceRequest
 import com.example.data.Product
+import com.example.data.UiState
 import com.example.ui.components.BillStatusBadge
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.theme.SmartShopMono
@@ -113,7 +118,10 @@ fun ApprovalAndPricingScreen(
         paidAmount: Double,
         onDone: () -> Unit
     ) -> Unit,
-    onRejectOrReturnBill: (Bill, BillStatus, String, () -> Unit) -> Unit
+    onRejectOrReturnBill: (Bill, BillStatus, String, () -> Unit) -> Unit,
+    aiBillAuditState: UiState<AiBillAuditResult> = UiState.Idle,
+    onAuditBill: (Bill, List<BillLineItem>, Double, Double) -> Unit = { _, _, _, _ -> },
+    onClearBillAudit: () -> Unit = {}
 ) {
     val lang = LocalAppLanguage.current
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
@@ -459,13 +467,22 @@ fun ApprovalAndPricingScreen(
             bill = bill,
             catalog = products,
             isBusy = isBusy,
-            onDismiss = { reviewingBill = null },
+            aiBillAuditState = aiBillAuditState,
+            onAuditBill = { items, discount, taxPct ->
+                onAuditBill(bill, items, discount, taxPct)
+            },
+            onDismiss = {
+                onClearBillAudit()
+                reviewingBill = null
+            },
             onApprove = { items, discount, taxPct, notes, method, payStatus, paid ->
+                onClearBillAudit()
                 onApproveBill(bill, items, discount, taxPct, notes, method, payStatus, paid) {
                     reviewingBill = null
                 }
             },
             onRejectOrReturn = { status, reason ->
+                onClearBillAudit()
                 onRejectOrReturnBill(bill, status, reason) {
                     reviewingBill = null
                 }
@@ -479,6 +496,8 @@ fun AdminBillApprovalDialog(
     bill: Bill,
     catalog: List<Product>,
     isBusy: Boolean,
+    aiBillAuditState: UiState<AiBillAuditResult> = UiState.Idle,
+    onAuditBill: (items: List<BillLineItem>, discount: Double, taxPercent: Double) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onApprove: (
         items: List<BillLineItem>,
@@ -725,6 +744,107 @@ fun AdminBillApprovalDialog(
                                 )
                             }
                         }
+                    }
+
+                    // AI Zero-Mistake Bill Checker
+                    OutlinedButton(
+                        onClick = { onAuditBill(editableItems.toList(), discount, taxPct) },
+                        enabled = !isBusy && aiBillAuditState !is UiState.Loading && editableItems.isNotEmpty(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_bill_audit_btn")
+                    ) {
+                        if (aiBillAuditState is UiState.Loading) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(tr(lang, "AI Checking for Mistakes...", "AI गलती जाँच रहा है..."))
+                        } else {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = tr(lang, "AI Bill Check (Zero Mistakes)", "AI से बिल जाँचें (गलती पकड़ें)"),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    when (aiBillAuditState) {
+                        is UiState.Success -> {
+                            val audit = aiBillAuditState.data
+                            val bgColor = when {
+                                !audit.hasIssues -> Color(0xFFE8F5E9)
+                                audit.riskLevel.equals("HIGH", ignoreCase = true) -> Color(0xFFFFEBEE)
+                                else -> Color(0xFFFFF8E1)
+                            }
+                            val accentColor = when {
+                                !audit.hasIssues -> StatusApproved
+                                audit.riskLevel.equals("HIGH", ignoreCase = true) -> StatusRejected
+                                else -> StatusPending
+                            }
+                            Surface(
+                                color = bgColor,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ai_bill_audit_result")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (audit.hasIssues) Icons.Default.Warning else Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = accentColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = if (audit.hasIssues) {
+                                                tr(lang, "AI Alert (${audit.riskLevel})", "AI चेतावनी (${audit.riskLevel})")
+                                            } else {
+                                                tr(lang, "AI Verified: No Mistakes Found", "AI जाँच सफल: कोई गलती नहीं")
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accentColor
+                                        )
+                                    }
+                                    if (audit.summary.isNotBlank()) {
+                                        Text(
+                                            text = audit.summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFF1F2937)
+                                        )
+                                    }
+                                    audit.warnings.forEach { warn ->
+                                        Text(
+                                            text = "• $warn",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFF374151)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        is UiState.Error -> {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = aiBillAuditState.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                        else -> Unit
                     }
                 }
 

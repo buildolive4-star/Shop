@@ -5,7 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.SmartShopAiService
 import com.example.data.ActivityLog
+import com.example.data.AdminConfig
+import com.example.data.AiBillAuditResult
 import com.example.data.AiBusinessReport
+import com.example.data.AiChatMessage
 import com.example.data.Bill
 import com.example.data.BillLineItem
 import com.example.data.BillStatus
@@ -25,6 +28,7 @@ import com.example.data.ShopRepository
 import com.example.data.StaffMember
 import com.example.data.UiState
 import com.example.data.UserRole
+import java.util.UUID
 import com.example.ui.theme.ThemeMode
 import com.example.util.AppLanguage
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -83,8 +87,15 @@ class SmartShopViewModel(
     val themeMode: StateFlow<ThemeMode> = prefs.themeModeFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), ThemeMode.LIGHT)
 
+    val isAuthorizedAdminUser: Boolean = AdminConfig.isAuthorizedAdmin(currentUserEmail)
+
     val activeRole: StateFlow<UserRole> = prefs.activeRoleFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UserRole.ADMIN)
+        .map { saved -> if (isAuthorizedAdminUser) saved else UserRole.STAFF }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            if (isAuthorizedAdminUser) UserRole.ADMIN else UserRole.STAFF
+        )
 
     val activeStaffOperatorName: StateFlow<String> = prefs.activeStaffNameFlow
         .map { it?.takeIf { s -> s.isNotBlank() } ?: currentUserName.ifBlank { "Shop Operator" } }
@@ -128,9 +139,7 @@ class SmartShopViewModel(
         shops.firstOrNull { it.id == targetId } ?: shops.firstOrNull()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
-    val isCurrentUserAdmin: StateFlow<Boolean> = activeShop.map { shop ->
-        shop != null && (currentUserId in shop.adminUids || shop.ownerUid == currentUserId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), true)
+    val isCurrentUserAdmin: StateFlow<Boolean> = MutableStateFlow(isAuthorizedAdminUser).asStateFlow()
 
     val categories: StateFlow<List<Category>> = activeShop.flatMapLatest { shop ->
         if (shop == null) flowOf(emptyList())
@@ -245,11 +254,40 @@ class SmartShopViewModel(
     private val _aiReportState = MutableStateFlow<UiState<AiBusinessReport>>(UiState.Idle)
     val aiReportState: StateFlow<UiState<AiBusinessReport>> = _aiReportState.asStateFlow()
 
+    private val _aiBillAuditState = MutableStateFlow<UiState<AiBillAuditResult>>(UiState.Idle)
+    val aiBillAuditState: StateFlow<UiState<AiBillAuditResult>> = _aiBillAuditState.asStateFlow()
+
+    private val _aiChatMessages = MutableStateFlow<List<AiChatMessage>>(emptyList())
+    val aiChatMessages: StateFlow<List<AiChatMessage>> = _aiChatMessages.asStateFlow()
+
+    private val _aiStreamingReply = MutableStateFlow("")
+    val aiStreamingReply: StateFlow<String> = _aiStreamingReply.asStateFlow()
+
+    private val _aiChatLoading = MutableStateFlow(false)
+    val aiChatLoading: StateFlow<Boolean> = _aiChatLoading.asStateFlow()
+
+    private val _aiChatError = MutableStateFlow<String?>(null)
+    val aiChatError: StateFlow<String?> = _aiChatError.asStateFlow()
+
     init {
         if (currentUserEmail.isNotBlank()) {
             viewModelScope.launch {
                 repository.joinInvitedShops(currentUserEmail)
             }
+        }
+    }
+
+    fun refreshShopAccess() {
+        if (currentUserEmail.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.joinInvitedShops(currentUserEmail)
+                .onSuccess { count ->
+                    if (count > 0) emitMessage("Shop access connected!")
+                    else emitMessage("No invited shop found yet for $currentUserEmail.")
+                }
+                .onFailure { emitMessage(it.localizedMessage ?: "Could not check access") }
+            _isBusy.value = false
         }
     }
 
@@ -638,5 +676,81 @@ class SmartShopViewModel(
                     _aiReportState.value = UiState.Error(e.localizedMessage ?: "Failed to generate AI report")
                 }
         }
+    }
+
+    fun auditBillWithAi(bill: Bill, editedItems: List<BillLineItem>, discount: Double, taxPercent: Double) {
+        viewModelScope.launch {
+            _aiBillAuditState.value = UiState.Loading
+            aiService.auditBillForMistakes(
+                bill = bill,
+                editedItems = editedItems,
+                discount = discount,
+                taxPercent = taxPercent,
+                catalog = products.value,
+                language = language.value
+            )
+                .onSuccess { _aiBillAuditState.value = UiState.Success(it) }
+                .onFailure { e ->
+                    _aiBillAuditState.value = UiState.Error(e.localizedMessage ?: "AI bill check failed")
+                }
+        }
+    }
+
+    fun clearBillAudit() {
+        _aiBillAuditState.value = UiState.Idle
+    }
+
+    fun askAiAssistant(question: String) {
+        val clean = question.trim()
+        val shop = activeShop.value ?: return
+        if (clean.isBlank() || _aiChatLoading.value) return
+
+        val historyBefore = _aiChatMessages.value
+        val userMsg = AiChatMessage(id = UUID.randomUUID().toString(), isUser = true, text = clean)
+        _aiChatMessages.value = historyBefore + userMsg
+        _aiChatError.value = null
+        _aiStreamingReply.value = ""
+        _aiChatLoading.value = true
+
+        viewModelScope.launch {
+            var latestReply = ""
+            try {
+                aiService.streamShopAssistantAnswer(
+                    question = clean,
+                    history = historyBefore,
+                    shop = shop,
+                    bills = bills.value,
+                    products = products.value,
+                    customers = customers.value,
+                    pendingPrices = pendingPrices.value,
+                    staff = staffList.value,
+                    language = language.value
+                ).collect { partial ->
+                    latestReply = partial
+                    _aiStreamingReply.value = partial
+                }
+                if (latestReply.isNotBlank()) {
+                    _aiChatMessages.value = _aiChatMessages.value + AiChatMessage(
+                        id = UUID.randomUUID().toString(),
+                        isUser = false,
+                        text = latestReply
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI Assistant chat failed", e)
+                _aiChatError.value = e.localizedMessage ?: "AI assistant could not respond. Please retry."
+            } finally {
+                _aiStreamingReply.value = ""
+                _aiChatLoading.value = false
+            }
+        }
+    }
+
+    fun clearAiChat() {
+        _aiChatMessages.value = emptyList()
+        _aiStreamingReply.value = ""
+        _aiChatError.value = null
     }
 }

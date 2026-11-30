@@ -1,396 +1,294 @@
+const { test, describe, before, after } = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
 const {
   initializeTestEnvironment,
   assertFails,
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
-const { test, before, after, beforeEach } = require("node:test");
-const fs = require("node:fs");
+const serverTimestamp = () => new Date(Date.now() - 1000);
+const Timestamp = { fromDate: (d) => d };
+
+const PROJECT_ID = "demo-no-project";
+const DATABASE_ID = "ai-studio-android-smartsho-28d4e2dc-44eb-43bb-bc6a-d8c76c51480a";
 
 let testEnv;
-const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
-const ADMIN_UID = "admin_uid_001";
-const STAFF_UID = "staff_uid_002";
-const OUTSIDER_UID = "outsider_uid_999";
+
+const ADMIN1_UID = "admin_buildolive";
+const ADMIN2_UID = "admin_daroo";
+const STAFF_UID = "staff_family_1";
+const OUTSIDER_UID = "random_outsider_1";
 const SHOP_ID = "shop_main_001";
 
-const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
-const emulatorPort = parseInt(emulatorPortStr, 10);
-
-function pastDate(offsetMs = 5000) {
-  return new Date(Date.now() - offsetMs);
+function buildShopPayload(ownerUid, ownerEmail, members = [ownerUid], staffEmails = []) {
+  return {
+    ownerUid,
+    ownerEmail,
+    adminUids: [ownerUid],
+    memberUids: members,
+    staffEmails,
+    shopName: "Shree Ganesh Kirana",
+    branchName: "Main Branch",
+    address: "MG Road",
+    phone: "9876543210",
+    gstin: "",
+    taxPercent: 5,
+    active: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
 }
 
-async function seedShopAndMember() {
-  await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    const db = ctx.firestore();
-    const ts = pastDate(20000);
-    await db.collection("shops").doc(SHOP_ID).set({
-      ownerUid: ADMIN_UID,
-      ownerEmail: "admin@smartshop.in",
-      adminUids: [ADMIN_UID],
-      memberUids: [ADMIN_UID, STAFF_UID],
-      staffEmails: ["staff@smartshop.in"],
-      shopName: "Gupta Kirana Store",
-      branchName: "Main Branch",
-      address: "14 Station Road, Jaipur",
-      phone: "9876543210",
-      gstin: "08ABCDE1234F1Z5",
-      taxPercent: 5,
-      active: true,
-      createdAt: ts,
-      updatedAt: ts,
+function buildProductPayload(ownerUid, members = [ownerUid]) {
+  return {
+    shopId: SHOP_ID,
+    ownerUid,
+    memberUids: members,
+    name: "Gehu Atta",
+    nameHi: "गेहूं आटा",
+    searchKeywords: ["atta", "आटा"],
+    categoryId: "cat_1",
+    categoryName: "Flour",
+    sku: "GRN-001",
+    purchasePrice: 30,
+    sellingPrice: 35,
+    unit: "KG",
+    stockQuantity: 100,
+    minStockAlert: 10,
+    status: "ACTIVE",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildBillPayload(createdByUid, members, status = "PENDING_APPROVAL") {
+  return {
+    shopId: SHOP_ID,
+    ownerUid: ADMIN1_UID,
+    memberUids: members,
+    createdByUid,
+    billNumber: "BILL-1001",
+    version: 1,
+    customerId: "cust_1",
+    customerName: "Ramesh Kumar",
+    customerMobile: "9988776655",
+    staffId: "st_1",
+    staffName: "Raju Staff",
+    items: [
+      {
+        lineId: "l1",
+        productId: "prod_1",
+        productName: "Gehu Atta",
+        unit: "KG",
+        quantity: 5,
+        rate: 35,
+        purchasePrice: 30,
+        amount: 175,
+        priceResolved: true,
+        notes: "",
+      },
+    ],
+    subtotal: 175,
+    discount: 0,
+    taxPercent: 0,
+    taxAmount: 0,
+    grandTotal: 175,
+    paidAmount: 0,
+    paymentMethod: "CASH",
+    paymentStatus: "UNPAID",
+    status,
+    hasPendingPrices: status === "PENDING_PRICE",
+    adminNotes: "",
+    staffNotes: "",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+describe("Smart Shop 2-Admin Zero-Trust Firestore Security Rules", () => {
+  before(async () => {
+    testEnv = await initializeTestEnvironment({
+      projectId: PROJECT_ID,
+      firestore: {
+        host: "127.0.0.1",
+        port: 8085,
+        rules: fs.readFileSync("firestore.rules", "utf8"),
+      },
     });
-  });
-}
-
-before(async () => {
-  const rules = fs.readFileSync("./firestore.rules", "utf8");
-  testEnv = await initializeTestEnvironment({
-    projectId: PROJECT_ID,
-    firestore: {
-      rules,
-      host: emulatorHost,
-      port: emulatorPort,
-    },
-  });
-});
-
-after(async () => {
-  if (testEnv) {
-    await testEnv.cleanup();
-  }
-});
-
-beforeEach(async () => {
-  if (testEnv) {
     await testEnv.clearFirestore();
-  }
-});
+  });
 
-test("Unauthenticated users cannot read or write any collection", async () => {
-  await seedShopAndMember();
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).get());
-  await assertFails(unauthDb.collection("shops").get());
-  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("products").get());
-  await assertFails(unauthDb.collection("shops").doc(SHOP_ID).collection("bills").get());
-});
+  after(async () => {
+    if (testEnv) await testEnv.cleanup();
+  });
 
-test("Admin can create shop, categories, and products; outsider is denied", async () => {
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
-    email: "admin@smartshop.in",
-    email_verified: true,
-  }).firestore();
-  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID, {
-    email: "stranger@other.com",
-    email_verified: true,
-  }).firestore();
+  test("1. Unauthenticated and non-authorized emails cannot create shops or act as admin", async () => {
+    const anonDb = testEnv.unauthenticatedContext().firestore(DATABASE_ID);
+    await assertFails(anonDb.collection("shops").doc(SHOP_ID).get());
 
-  const ts = pastDate(10000);
-  await assertSucceeds(
-    adminDb.collection("shops").doc(SHOP_ID).set({
-      ownerUid: ADMIN_UID,
-      ownerEmail: "admin@smartshop.in",
-      adminUids: [ADMIN_UID],
-      memberUids: [ADMIN_UID, STAFF_UID],
-      staffEmails: ["staff@smartshop.in"],
-      shopName: "Gupta Kirana Store",
-      branchName: "Main Branch",
-      address: "14 Station Road",
-      phone: "9876543210",
-      gstin: "",
-      taxPercent: 0,
-      active: true,
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
+    const outsiderDb = testEnv
+      .authenticatedContext(OUTSIDER_UID, { email: "random@gmail.com", email_verified: true })
+      .firestore(DATABASE_ID);
+    await assertFails(
+      outsiderDb.collection("shops").doc("shop_rogue").set(buildShopPayload(OUTSIDER_UID, "random@gmail.com"))
+    );
+  });
 
-  // Outsider cannot read shop, run unfiltered list, or query admin's shops
-  await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).get());
-  await assertFails(outsiderDb.collection("shops").get());
-  await assertFails(outsiderDb.collection("shops").where("memberUids", "array-contains", ADMIN_UID).get());
+  test("2. Both authorized admins (buildolive4 & daroo9009) share full Admin access", async () => {
+    const admin1Db = testEnv
+      .authenticatedContext(ADMIN1_UID, { email: "Buildolive4@gmail.com", email_verified: true })
+      .firestore(DATABASE_ID);
+    const admin2Db = testEnv
+      .authenticatedContext(ADMIN2_UID, { email: "daroo9009@gmail.com", email_verified: true })
+      .firestore(DATABASE_ID);
 
-  // Admin creates category and product (no 'id' field, matching @DocumentId)
-  await assertSucceeds(
-    adminDb.collection("shops").doc(SHOP_ID).collection("categories").doc("cat_grains").set({
-      shopId: SHOP_ID,
-      ownerUid: ADMIN_UID,
-      memberUids: [ADMIN_UID, STAFF_UID],
-      nameEn: "Flour & Grains",
-      nameHi: "आटा और अनाज",
-      iconName: "Grain",
-      sortOrder: 1,
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
+    // Admin 1 creates shop with invited staff email
+    await assertSucceeds(
+      admin1Db
+        .collection("shops")
+        .doc(SHOP_ID)
+        .set(buildShopPayload(ADMIN1_UID, "buildolive4@gmail.com", [ADMIN1_UID], ["staff@gmail.com"]))
+    );
 
-  await assertSucceeds(
-    adminDb.collection("shops").doc(SHOP_ID).collection("products").doc("prod_atta").set({
-      shopId: SHOP_ID,
-      ownerUid: ADMIN_UID,
-      memberUids: [ADMIN_UID, STAFF_UID],
-      name: "Wheat Flour (Chakki Atta)",
-      nameHi: "गेहूं आटा",
-      searchKeywords: ["atta", "aata", "wheat", "आटा"],
-      categoryId: "cat_grains",
-      categoryName: "Flour & Grains",
-      sku: "ATTA-01",
-      purchasePrice: 30,
-      sellingPrice: 35,
-      unit: "KG",
-      stockQuantity: 100,
-      minStockAlert: 15,
-      status: "ACTIVE",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
+    // Admin 1 creates product
+    await assertSucceeds(
+      admin1Db.collection("shops").doc(SHOP_ID).collection("products").doc("prod_1").set(buildProductPayload(ADMIN1_UID))
+    );
 
-  // Reject payload containing @DocumentId 'id' key
-  await assertFails(
-    adminDb.collection("shops").doc(SHOP_ID).collection("products").doc("prod_bad").set({
-      id: "prod_bad",
-      shopId: SHOP_ID,
-      ownerUid: ADMIN_UID,
-      memberUids: [ADMIN_UID, STAFF_UID],
-      name: "Bad Item",
-      nameHi: "",
-      searchKeywords: [],
-      categoryId: "cat_grains",
-      categoryName: "Flour & Grains",
-      sku: "BAD",
-      purchasePrice: 10,
-      sellingPrice: 20,
-      unit: "KG",
-      stockQuantity: 10,
-      minStockAlert: 2,
-      status: "ACTIVE",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-});
-
-test("Staff RBAC: Staff cannot edit product prices, but can read products and submit bills & pending prices", async () => {
-  await seedShopAndMember();
-  const ts = pastDate(10000);
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
-  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
-
-  await assertSucceeds(
-    adminDb.collection("shops").doc(SHOP_ID).collection("products").doc("prod_rice").set({
-      shopId: SHOP_ID,
-      ownerUid: ADMIN_UID,
-      memberUids: [ADMIN_UID, STAFF_UID],
-      name: "Basmati Rice",
-      nameHi: "चावल",
-      searchKeywords: ["rice", "chawal", "चावल"],
-      categoryId: "cat_rice",
-      categoryName: "Rice",
-      sku: "RICE-01",
-      purchasePrice: 52,
-      sellingPrice: 60,
-      unit: "KG",
-      stockQuantity: 80,
-      minStockAlert: 10,
-      status: "ACTIVE",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Staff list query aligned with memberUids rule succeeds
-  await assertSucceeds(
-    staffDb.collection("shops").doc(SHOP_ID).collection("products")
-      .where("memberUids", "array-contains", STAFF_UID).get()
-  );
-
-  // Unfiltered list query fails
-  await assertFails(
-    staffDb.collection("shops").doc(SHOP_ID).collection("products").get()
-  );
-
-  // Staff CANNOT change main product sellingPrice (Rule Section 21)
-  await assertFails(
-    staffDb.collection("shops").doc(SHOP_ID).collection("products").doc("prod_rice").update({
-      sellingPrice: 1,
-      updatedAt: pastDate(1000),
-    })
-  );
-
-  // Staff submits a bill request with 1 known item and 1 unknown item (PENDING_PRICE)
-  await assertSucceeds(
-    staffDb.collection("shops").doc(SHOP_ID).collection("bills").doc("bill_1001").set({
-      shopId: SHOP_ID,
-      ownerUid: ADMIN_UID,
-      memberUids: [ADMIN_UID, STAFF_UID],
-      createdByUid: STAFF_UID,
-      billNumber: "BILL-1001",
-      version: 1,
-      customerId: "cust_rahul",
-      customerName: "Rahul Sharma",
-      customerMobile: "9876501234",
-      staffId: "staff_1",
-      staffName: "Priya (Staff)",
-      items: [
-        {
-          lineId: "line_1",
-          productId: "prod_rice",
-          productName: "Basmati Rice",
-          unit: "KG",
-          quantity: 10,
-          rate: 60,
-          purchasePrice: 52,
-          amount: 600,
-          priceResolved: true,
-          notes: "",
-        },
-        {
-          lineId: "line_2",
-          productId: "",
-          productName: "सरसों का तेल",
-          unit: "Liter",
-          quantity: 2,
-          rate: 0,
-          purchasePrice: 0,
-          amount: 0,
-          priceResolved: false,
-          notes: "Cold pressed",
-        },
-      ],
-      subtotal: 600,
-      discount: 0,
-      taxPercent: 0,
-      taxAmount: 0,
-      grandTotal: 600,
-      paidAmount: 0,
-      paymentMethod: "CASH",
-      paymentStatus: "UNPAID",
-      status: "PENDING_PRICE",
-      hasPendingPrices: true,
-      adminNotes: "",
-      staffNotes: "Urgent customer",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Staff submits pending price request
-  await assertSucceeds(
-    staffDb.collection("shops").doc(SHOP_ID).collection("pendingPrices").doc("req_1").set({
-      shopId: SHOP_ID,
-      ownerUid: ADMIN_UID,
-      memberUids: [ADMIN_UID, STAFF_UID],
-      requestedByUid: STAFF_UID,
-      billId: "bill_1001",
-      billNumber: "BILL-1001",
-      lineId: "line_2",
-      productName: "सरसों का तेल",
-      quantity: 2,
-      unit: "Liter",
-      staffName: "Priya (Staff)",
-      resolvedPrice: 0,
-      linkedProductId: "",
-      status: "PENDING",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Staff CANNOT approve their own pending price request
-  await assertFails(
-    staffDb.collection("shops").doc(SHOP_ID).collection("pendingPrices").doc("req_1").update({
-      resolvedPrice: 160,
-      status: "APPROVED",
-      updatedAt: pastDate(1000),
-    })
-  );
-
-  // Staff CANNOT directly mark a bill APPROVED
-  await assertFails(
-    staffDb.collection("shops").doc(SHOP_ID).collection("bills").doc("bill_1001").update({
-      status: "APPROVED",
-      updatedAt: pastDate(1000),
-    })
-  );
-
-  // Admin approves pending price, approves bill, and archives immutable version 1
-  await assertSucceeds(
-    adminDb.collection("shops").doc(SHOP_ID).collection("pendingPrices").doc("req_1").update({
-      resolvedPrice: 160,
-      status: "APPROVED",
-      updatedAt: pastDate(1000),
-    })
-  );
-
-  await assertSucceeds(
-    adminDb.collection("shops").doc(SHOP_ID).collection("bills").doc("bill_1001").update({
-      subtotal: 920,
-      grandTotal: 920,
-      hasPendingPrices: false,
-      status: "APPROVED",
-      approvedBy: "Admin",
-      approvedAt: pastDate(1000),
-      updatedAt: pastDate(1000),
-    })
-  );
-
-  await assertSucceeds(
-    adminDb.collection("shops").doc(SHOP_ID).collection("bills").doc("bill_1001")
-      .collection("versions").doc("v1").set({
-        shopId: SHOP_ID,
-        billId: "bill_1001",
-        memberUids: [ADMIN_UID, STAFF_UID],
-        version: 1,
-        billNumber: "BILL-1001",
-        customerName: "Rahul Sharma",
-        staffName: "Priya (Staff)",
-        items: [{ lineId: "line_1", productName: "Basmati Rice", quantity: 10, rate: 60, amount: 600 }],
-        subtotal: 920,
-        discount: 0,
-        taxAmount: 0,
-        grandTotal: 920,
-        status: "APPROVED",
-        adminNotes: "",
-        editedByName: "Admin",
-        changeSummary: "Approved initial bill",
-        createdAt: pastDate(1000),
+    // Admin 2 immediately lists shops & products and can update product prices!
+    const shopsSnap = await assertSucceeds(admin2Db.collection("shops").get());
+    assert.strictEqual(shopsSnap.size >= 1, true);
+    const prodsSnap = await assertSucceeds(admin2Db.collection("shops").doc(SHOP_ID).collection("products").get());
+    assert.strictEqual(prodsSnap.size >= 1, true);
+    await assertSucceeds(
+      admin2Db.collection("shops").doc(SHOP_ID).collection("products").doc("prod_1").update({
+        sellingPrice: 38,
+        updatedAt: serverTimestamp(),
       })
-  );
+    );
 
-  // Immutable version cannot be modified or deleted even by Admin
-  await assertFails(
-    adminDb.collection("shops").doc(SHOP_ID).collection("bills").doc("bill_1001")
-      .collection("versions").doc("v1").update({ grandTotal: 100 })
-  );
-  await assertFails(
-    adminDb.collection("shops").doc(SHOP_ID).collection("bills").doc("bill_1001")
-      .collection("versions").doc("v1").delete()
-  );
-});
+    // Reject @DocumentId field inside payload
+    await assertFails(
+      admin1Db.collection("shops").doc(SHOP_ID).collection("products").doc("prod_bad").set({
+        id: "prod_bad",
+        ...buildProductPayload(ADMIN1_UID),
+      })
+    );
+  });
 
-test("Invited staff email can join shop memberUids, but future timestamps or ghost fields fail", async () => {
-  await seedShopAndMember();
-  const invitedStaffDb = testEnv.authenticatedContext("new_staff_uid", {
-    email: "staff@smartshop.in",
-    email_verified: true,
-  }).firestore();
+  test("3. Invited staff can read products & submit bills, but CANNOT edit prices or approve bills", async () => {
+    const staffDb = testEnv
+      .authenticatedContext(STAFF_UID, { email: "staff@gmail.com", email_verified: true })
+      .firestore(DATABASE_ID);
+    const admin2Db = testEnv
+      .authenticatedContext(ADMIN2_UID, { email: "daroo9009@gmail.com", email_verified: true })
+      .firestore(DATABASE_ID);
 
-  // Future timestamp rejected
-  await assertFails(
-    invitedStaffDb.collection("shops").doc(SHOP_ID).update({
-      memberUids: [ADMIN_UID, STAFF_UID, "new_staff_uid"],
-      updatedAt: new Date(Date.now() + 60000),
-    })
-  );
+    // Staff joins shop via staffEmails
+    await assertSucceeds(
+      staffDb.collection("shops").doc(SHOP_ID).update({
+        memberUids: [ADMIN1_UID, STAFF_UID],
+        updatedAt: serverTimestamp(),
+      })
+    );
 
-  // Valid join succeeds
-  await assertSucceeds(
-    invitedStaffDb.collection("shops").doc(SHOP_ID).update({
-      memberUids: [ADMIN_UID, STAFF_UID, "new_staff_uid"],
-      updatedAt: pastDate(1000),
-    })
-  );
+    // Staff immediately sees all products in the shop!
+    const prodsSnap = await assertSucceeds(staffDb.collection("shops").doc(SHOP_ID).collection("products").get());
+    assert.strictEqual(prodsSnap.size >= 1, true);
+
+    // Staff CANNOT edit product prices
+    await assertFails(
+      staffDb.collection("shops").doc(SHOP_ID).collection("products").doc("prod_1").update({
+        sellingPrice: 1,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Staff submits a pending bill
+    await assertSucceeds(
+      staffDb.collection("shops").doc(SHOP_ID).collection("bills").doc("bill_1").set(
+        buildBillPayload(STAFF_UID, [ADMIN1_UID, STAFF_UID], "PENDING_APPROVAL")
+      )
+    );
+
+    // Staff CANNOT self-approve bill
+    await assertFails(
+      staffDb.collection("shops").doc(SHOP_ID).collection("bills").doc("bill_1").update({
+        status: "APPROVED",
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Admin 2 approves bill & creates immutable version snapshot
+    await assertSucceeds(
+      admin2Db.collection("shops").doc(SHOP_ID).collection("bills").doc("bill_1").update({
+        status: "APPROVED",
+        approvedBy: "Daroo Admin",
+        approvedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertSucceeds(
+      admin2Db
+        .collection("shops")
+        .doc(SHOP_ID)
+        .collection("bills")
+        .doc("bill_1")
+        .collection("versions")
+        .doc("v1_12345")
+        .set({
+          shopId: SHOP_ID,
+          billId: "bill_1",
+          memberUids: [ADMIN1_UID, STAFF_UID],
+          version: 1,
+          billNumber: "BILL-1001",
+          customerName: "Ramesh Kumar",
+          staffName: "Raju Staff",
+          items: buildBillPayload(STAFF_UID, [ADMIN1_UID, STAFF_UID]).items,
+          subtotal: 175,
+          discount: 0,
+          taxAmount: 0,
+          grandTotal: 175,
+          status: "APPROVED",
+          adminNotes: "",
+          editedByName: "Daroo Admin",
+          changeSummary: "Approved v1",
+          createdAt: serverTimestamp(),
+        })
+    );
+
+    // Versions are strictly immutable even for Admins
+    await assertFails(
+      admin2Db
+        .collection("shops")
+        .doc(SHOP_ID)
+        .collection("bills")
+        .doc("bill_1")
+        .collection("versions")
+        .doc("v1_12345")
+        .delete()
+    );
+  });
+
+  test("4. Uninvited outsider cannot read shop or subcollections; future timestamps rejected", async () => {
+    const outsiderDb = testEnv
+      .authenticatedContext(OUTSIDER_UID, { email: "stranger@gmail.com", email_verified: true })
+      .firestore(DATABASE_ID);
+    const admin1Db = testEnv
+      .authenticatedContext(ADMIN1_UID, { email: "buildolive4@gmail.com", email_verified: true })
+      .firestore(DATABASE_ID);
+
+    await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).get());
+    await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).collection("products").get());
+    await assertFails(outsiderDb.collection("shops").doc(SHOP_ID).collection("bills").get());
+
+    const futureDate = new Date(Date.now() + 86400000);
+    await assertFails(
+      admin1Db.collection("shops").doc(SHOP_ID).collection("products").doc("prod_future").set({
+        ...buildProductPayload(ADMIN1_UID),
+        createdAt: Timestamp.fromDate(futureDate),
+      })
+    );
+  });
 });

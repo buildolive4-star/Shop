@@ -63,76 +63,87 @@ class ShopRepository(
 
     fun observeShops(): Flow<List<Shop>> =
         observeMemberCollection("shops", Shop::class.java) { uid ->
-            db.collection("shops").whereArrayContains("memberUids", uid)
+            val email = auth.currentUser?.email
+            if (AdminConfig.isAuthorizedAdmin(email)) {
+                db.collection("shops")
+            } else {
+                db.collection("shops").whereArrayContains("memberUids", uid)
+            }
         }.map { list -> list.sortedBy { it.createdAt?.seconds ?: 0L } }
 
     fun observeCategories(shopId: String): Flow<List<Category>> =
-        observeMemberCollection("shops/$shopId/categories", Category::class.java) { uid ->
+        observeMemberCollection("shops/$shopId/categories", Category::class.java) { _ ->
             db.collection("shops").document(shopId).collection("categories")
-                .whereArrayContains("memberUids", uid)
         }.map { list -> list.sortedBy { it.sortOrder } }
 
     fun observeProducts(shopId: String): Flow<List<Product>> =
-        observeMemberCollection("shops/$shopId/products", Product::class.java) { uid ->
+        observeMemberCollection("shops/$shopId/products", Product::class.java) { _ ->
             db.collection("shops").document(shopId).collection("products")
-                .whereArrayContains("memberUids", uid)
         }.map { list -> list.sortedBy { it.name.lowercase() } }
 
     fun observeCustomers(shopId: String): Flow<List<Customer>> =
-        observeMemberCollection("shops/$shopId/customers", Customer::class.java) { uid ->
+        observeMemberCollection("shops/$shopId/customers", Customer::class.java) { _ ->
             db.collection("shops").document(shopId).collection("customers")
-                .whereArrayContains("memberUids", uid)
         }.map { list -> list.sortedByDescending { it.updatedAt?.seconds ?: 0L } }
 
     fun observeStaff(shopId: String): Flow<List<StaffMember>> =
-        observeMemberCollection("shops/$shopId/staff", StaffMember::class.java) { uid ->
+        observeMemberCollection("shops/$shopId/staff", StaffMember::class.java) { _ ->
             db.collection("shops").document(shopId).collection("staff")
-                .whereArrayContains("memberUids", uid)
         }.map { list -> list.sortedBy { it.name.lowercase() } }
 
     fun observeBills(shopId: String): Flow<List<Bill>> =
-        observeMemberCollection("shops/$shopId/bills", Bill::class.java) { uid ->
+        observeMemberCollection("shops/$shopId/bills", Bill::class.java) { _ ->
             db.collection("shops").document(shopId).collection("bills")
-                .whereArrayContains("memberUids", uid)
         }.map { list -> list.sortedByDescending { it.createdAt?.seconds ?: 0L } }
 
     fun observeBillVersions(shopId: String, billId: String): Flow<List<BillVersion>> =
-        observeMemberCollection("shops/$shopId/bills/$billId/versions", BillVersion::class.java) { uid ->
+        observeMemberCollection("shops/$shopId/bills/$billId/versions", BillVersion::class.java) { _ ->
             db.collection("shops").document(shopId).collection("bills")
                 .document(billId).collection("versions")
-                .whereArrayContains("memberUids", uid)
         }.map { list -> list.sortedByDescending { it.version } }
 
     fun observePendingPrices(shopId: String): Flow<List<PendingPriceRequest>> =
-        observeMemberCollection("shops/$shopId/pendingPrices", PendingPriceRequest::class.java) { uid ->
+        observeMemberCollection("shops/$shopId/pendingPrices", PendingPriceRequest::class.java) { _ ->
             db.collection("shops").document(shopId).collection("pendingPrices")
-                .whereArrayContains("memberUids", uid)
         }.map { list -> list.sortedByDescending { it.createdAt?.seconds ?: 0L } }
 
     fun observeNotifications(shopId: String): Flow<List<ShopNotification>> =
-        observeMemberCollection("shops/$shopId/notifications", ShopNotification::class.java) { uid ->
+        observeMemberCollection("shops/$shopId/notifications", ShopNotification::class.java) { _ ->
             db.collection("shops").document(shopId).collection("notifications")
-                .whereArrayContains("memberUids", uid)
         }.map { list -> list.sortedByDescending { it.createdAt?.seconds ?: 0L } }
 
     fun observeActivityLogs(shopId: String): Flow<List<ActivityLog>> =
-        observeMemberCollection("shops/$shopId/activityLogs", ActivityLog::class.java) { uid ->
+        observeMemberCollection("shops/$shopId/activityLogs", ActivityLog::class.java) { _ ->
             db.collection("shops").document(shopId).collection("activityLogs")
-                .whereArrayContains("memberUids", uid)
         }.map { list -> list.sortedByDescending { it.createdAt?.seconds ?: 0L } }
 
     suspend fun joinInvitedShops(email: String): Result<Int> {
         if (email.isBlank()) return Result.success(0)
         return try {
             val uid = requireUid()
-            val snap = db.collection("shops")
-                .whereArrayContains("staffEmails", email.trim().lowercase())
-                .get()
-                .await()
+            val normalized = email.trim().lowercase()
+            val snap = if (AdminConfig.isAuthorizedAdmin(normalized)) {
+                db.collection("shops").get().await()
+            } else {
+                db.collection("shops")
+                    .whereArrayContains("staffEmails", normalized)
+                    .get()
+                    .await()
+            }
             var joined = 0
             for (doc in snap.documents) {
                 val members = (doc.get("memberUids") as? List<*>)?.filterIsInstance<String>().orEmpty()
-                if (uid !in members && members.size < 30) {
+                val admins = (doc.get("adminUids") as? List<*>)?.filterIsInstance<String>().orEmpty()
+                if (AdminConfig.isAuthorizedAdmin(normalized)) {
+                    val updates = mutableMapOf<String, Any>()
+                    if (uid !in members && members.size < 30) updates["memberUids"] = members + uid
+                    if (uid !in admins && admins.size < 10) updates["adminUids"] = admins + uid
+                    if (updates.isNotEmpty()) {
+                        updates["updatedAt"] = FieldValue.serverTimestamp()
+                        doc.reference.update(updates).await()
+                        joined++
+                    }
+                } else if (uid !in members && members.size < 30) {
                     doc.reference.update(
                         mapOf(
                             "memberUids" to (members + uid),
@@ -164,6 +175,9 @@ class ShopRepository(
         return try {
             val uid = requireUid()
             val email = auth.currentUser?.email.orEmpty()
+            require(AdminConfig.isAuthorizedAdmin(email)) {
+                "Only authorized Admins (daroo9009@gmail.com, buildolive4@gmail.com) can create a shop."
+            }
             val displayName = auth.currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "Shop Admin"
             val trimmedName = shopName.trim().take(100)
             require(trimmedName.isNotBlank()) { "Shop name is required" }
@@ -612,6 +626,8 @@ class ShopRepository(
             val cleanUser = username.trim().ifBlank { cleanName.lowercase().replace(" ", "_") }.take(50)
             val cleanEmail = email?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.take(200)
             require(cleanName.isNotBlank()) { "Staff name is required" }
+            // Enforce strict 2-admin policy: non-authorized emails can only have STAFF role
+            val effectiveRole = if (AdminConfig.isAuthorizedAdmin(cleanEmail)) role else UserRole.STAFF
 
             val col = db.collection("shops").document(shop.id).collection("staff")
             if (existingId.isNullOrBlank()) {
@@ -624,7 +640,7 @@ class ShopRepository(
                     "mobile" to mobile.trim().take(20),
                     "username" to cleanUser,
                     "email" to cleanEmail,
-                    "role" to role.name,
+                    "role" to effectiveRole.name,
                     "permissions" to permissions.take(15),
                     "status" to status,
                     "billsCreatedCount" to 0L,
@@ -639,7 +655,7 @@ class ShopRepository(
                     "mobile" to mobile.trim().take(20),
                     "username" to cleanUser,
                     "email" to cleanEmail,
-                    "role" to role.name,
+                    "role" to effectiveRole.name,
                     "permissions" to permissions.take(15),
                     "status" to status,
                     "updatedAt" to FieldValue.serverTimestamp()

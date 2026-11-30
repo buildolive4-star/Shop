@@ -26,16 +26,31 @@ service cloud.firestore {
       return ts is timestamp && ts <= request.time;
     }
 
-    function isShopAdmin(shopId) {
+    // Strictly ONLY these 2 verified emails have Admin/Owner privileges
+    function isAuthorizedAdminEmail() {
       return isSignedIn() &&
-        exists(/databases/$(database)/documents/shops/$(shopId)) &&
-        request.auth.uid in get(/databases/$(database)/documents/shops/$(shopId)).data.adminUids;
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in ['daroo9009@gmail.com', 'buildolive4@gmail.com'];
+    }
+
+    function isShopAdmin(shopId) {
+      return isAuthorizedAdminEmail() &&
+        exists(/databases/$(database)/documents/shops/$(shopId));
     }
 
     function isShopMember(shopId) {
-      return isSignedIn() &&
-        exists(/databases/$(database)/documents/shops/$(shopId)) &&
-        request.auth.uid in get(/databases/$(database)/documents/shops/$(shopId)).data.memberUids;
+      return isAuthorizedAdminEmail() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/shops/$(shopId)) && (
+          request.auth.uid in get(/databases/$(database)/documents/shops/$(shopId)).data.memberUids ||
+          (
+            request.auth.token.email_verified == true &&
+            request.auth.token.email is string &&
+            request.auth.token.email.lower() in get(/databases/$(database)/documents/shops/$(shopId)).data.staffEmails
+          )
+        )
+      );
     }
 
     function isValidShop(data) {
@@ -340,16 +355,18 @@ service cloud.firestore {
 
     match /shops/{shopId} {
       allow get: if isSignedIn() && isValidId(shopId) && (
+        isAuthorizedAdminEmail() ||
         request.auth.uid in existing().memberUids ||
-        (request.auth.token.email_verified == true && request.auth.token.email in existing().staffEmails)
+        (request.auth.token.email_verified == true && request.auth.token.email is string && request.auth.token.email.lower() in existing().staffEmails)
       );
 
       allow list: if isSignedIn() && (
+        isAuthorizedAdminEmail() ||
         request.auth.uid in existing().memberUids ||
-        (request.auth.token.email_verified == true && request.auth.token.email in existing().staffEmails)
+        (request.auth.token.email_verified == true && request.auth.token.email is string && request.auth.token.email.lower() in existing().staffEmails)
       );
 
-      allow create: if isSignedIn() &&
+      allow create: if isAuthorizedAdminEmail() &&
         isValidId(shopId) &&
         isValidShop(incoming()) &&
         incoming().ownerUid == request.auth.uid &&
@@ -361,72 +378,74 @@ service cloud.firestore {
         isValidShop(incoming()) &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt && (
-          request.auth.uid in existing().adminUids ||
+          isAuthorizedAdminEmail() ||
           (
             request.auth.token.email_verified == true &&
-            request.auth.token.email in existing().staffEmails &&
+            request.auth.token.email is string &&
+            request.auth.token.email.lower() in existing().staffEmails &&
             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
             request.auth.uid in incoming().memberUids &&
             existing().memberUids.size() < 30
           )
         );
 
-      allow delete: if isSignedIn() && isValidId(shopId) && existing().ownerUid == request.auth.uid;
+      allow delete: if isAuthorizedAdminEmail() && isValidId(shopId);
 
       match /categories/{categoryId} {
-        allow get: if isSignedIn() && isValidId(categoryId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
-        allow create: if isSignedIn() && isValidId(categoryId) && isValidCategory(incoming()) &&
-          incoming().shopId == shopId && request.auth.uid in incoming().memberUids && isShopAdmin(shopId);
-        allow update: if isSignedIn() && isValidId(categoryId) && isValidCategory(incoming()) &&
+        allow get: if isValidId(categoryId) && isShopMember(shopId);
+        allow list: if isShopMember(shopId);
+        allow create: if isValidId(categoryId) && isValidCategory(incoming()) &&
+          incoming().shopId == shopId && isShopAdmin(shopId);
+        allow update: if isValidId(categoryId) && isValidCategory(incoming()) &&
           incoming().shopId == existing().shopId && incoming().createdAt == existing().createdAt && isShopAdmin(shopId);
-        allow delete: if isSignedIn() && isValidId(categoryId) && isShopAdmin(shopId);
+        allow delete: if isValidId(categoryId) && isShopAdmin(shopId);
       }
 
       match /products/{productId} {
-        allow get: if isSignedIn() && isValidId(productId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
-        allow create: if isSignedIn() && isValidId(productId) && isValidProduct(incoming()) &&
-          incoming().shopId == shopId && request.auth.uid in incoming().memberUids && isShopAdmin(shopId);
-        allow update: if isSignedIn() && isValidId(productId) && isValidProduct(incoming()) &&
+        allow get: if isValidId(productId) && isShopMember(shopId);
+        allow list: if isShopMember(shopId);
+        allow create: if isValidId(productId) && isValidProduct(incoming()) &&
+          incoming().shopId == shopId && isShopAdmin(shopId);
+        allow update: if isValidId(productId) && isValidProduct(incoming()) &&
           incoming().shopId == existing().shopId && incoming().createdAt == existing().createdAt && isShopAdmin(shopId);
-        allow delete: if isSignedIn() && isValidId(productId) && isShopAdmin(shopId);
+        allow delete: if isValidId(productId) && isShopAdmin(shopId);
       }
 
       match /customers/{customerId} {
-        allow get: if isSignedIn() && isValidId(customerId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
-        allow create: if isSignedIn() && isValidId(customerId) && isValidCustomer(incoming()) &&
-          incoming().shopId == shopId && request.auth.uid in incoming().memberUids && isShopMember(shopId);
-        allow update: if isSignedIn() && isValidId(customerId) && isValidCustomer(incoming()) &&
+        allow get: if isValidId(customerId) && isShopMember(shopId);
+        allow list: if isShopMember(shopId);
+        allow create: if isValidId(customerId) && isValidCustomer(incoming()) &&
+          incoming().shopId == shopId && isShopMember(shopId);
+        allow update: if isValidId(customerId) && isValidCustomer(incoming()) &&
           incoming().shopId == existing().shopId && incoming().createdAt == existing().createdAt && isShopMember(shopId);
-        allow delete: if isSignedIn() && isValidId(customerId) && isShopAdmin(shopId);
+        allow delete: if isValidId(customerId) && isShopAdmin(shopId);
       }
 
       match /staff/{staffId} {
-        allow get: if isSignedIn() && isValidId(staffId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
-        allow create: if isSignedIn() && isValidId(staffId) && isValidStaffMember(incoming()) &&
-          incoming().shopId == shopId && request.auth.uid in incoming().memberUids && isShopAdmin(shopId);
-        allow update: if isSignedIn() && isValidId(staffId) && isValidStaffMember(incoming()) &&
+        allow get: if isValidId(staffId) && isShopMember(shopId);
+        allow list: if isShopMember(shopId);
+        allow create: if isValidId(staffId) && isValidStaffMember(incoming()) &&
+          incoming().shopId == shopId && isShopAdmin(shopId);
+        allow update: if isValidId(staffId) && isValidStaffMember(incoming()) &&
           incoming().shopId == existing().shopId && incoming().createdAt == existing().createdAt && isShopAdmin(shopId);
-        allow delete: if isSignedIn() && isValidId(staffId) && isShopAdmin(shopId);
+        allow delete: if isValidId(staffId) && isShopAdmin(shopId);
       }
 
       match /bills/{billId} {
-        allow get: if isSignedIn() && isValidId(billId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
-        allow create: if isSignedIn() && isValidId(billId) && isValidBill(incoming()) &&
+        allow get: if isValidId(billId) && isShopMember(shopId);
+        allow list: if isShopMember(shopId);
+        allow create: if isValidId(billId) && isValidBill(incoming()) &&
           incoming().shopId == shopId && incoming().createdByUid == request.auth.uid &&
-          request.auth.uid in incoming().memberUids && isShopMember(shopId) &&
+          isShopMember(shopId) &&
           incoming().status in ['PENDING_APPROVAL', 'PENDING_PRICE'];
-        allow update: if isSignedIn() && isValidId(billId) && isValidBill(incoming()) &&
+        allow update: if isValidId(billId) && isValidBill(incoming()) &&
           incoming().shopId == existing().shopId &&
           incoming().createdByUid == existing().createdByUid &&
           incoming().billNumber == existing().billNumber &&
           incoming().createdAt == existing().createdAt && (
             isShopAdmin(shopId) ||
             (
+              isShopMember(shopId) &&
               existing().status in ['CORRECTION_NEEDED', 'PENDING_PRICE', 'PENDING_APPROVAL'] &&
               request.auth.uid == existing().createdByUid &&
               incoming().status in ['PENDING_APPROVAL', 'PENDING_PRICE'] &&
@@ -436,47 +455,47 @@ service cloud.firestore {
               ])
             )
           );
-        allow delete: if isSignedIn() && isValidId(billId) && isShopAdmin(shopId);
+        allow delete: if isValidId(billId) && isShopAdmin(shopId);
 
         match /versions/{versionId} {
-          allow get: if isSignedIn() && isValidId(versionId) && request.auth.uid in existing().memberUids;
-          allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
-          allow create: if isSignedIn() && isValidId(versionId) && isValidBillVersion(incoming()) &&
+          allow get: if isValidId(versionId) && isShopMember(shopId);
+          allow list: if isShopMember(shopId);
+          allow create: if isValidId(versionId) && isValidBillVersion(incoming()) &&
             incoming().shopId == shopId && incoming().billId == billId &&
-            request.auth.uid in incoming().memberUids && isShopAdmin(shopId);
+            isShopAdmin(shopId);
           allow update, delete: if false;
         }
       }
 
       match /pendingPrices/{requestId} {
-        allow get: if isSignedIn() && isValidId(requestId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
-        allow create: if isSignedIn() && isValidId(requestId) && isValidPendingPrice(incoming()) &&
+        allow get: if isValidId(requestId) && isShopMember(shopId);
+        allow list: if isShopMember(shopId);
+        allow create: if isValidId(requestId) && isValidPendingPrice(incoming()) &&
           incoming().shopId == shopId && incoming().requestedByUid == request.auth.uid &&
-          request.auth.uid in incoming().memberUids && isShopMember(shopId) &&
+          isShopMember(shopId) &&
           incoming().status == 'PENDING';
-        allow update: if isSignedIn() && isValidId(requestId) && isValidPendingPrice(incoming()) &&
+        allow update: if isValidId(requestId) && isValidPendingPrice(incoming()) &&
           incoming().shopId == existing().shopId && incoming().createdAt == existing().createdAt && isShopAdmin(shopId);
-        allow delete: if isSignedIn() && isValidId(requestId) && isShopAdmin(shopId);
+        allow delete: if isValidId(requestId) && isShopAdmin(shopId);
       }
 
       match /notifications/{notificationId} {
-        allow get: if isSignedIn() && isValidId(notificationId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
-        allow create: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming()) &&
-          incoming().shopId == shopId && request.auth.uid in incoming().memberUids && isShopMember(shopId);
-        allow update: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming()) &&
+        allow get: if isValidId(notificationId) && isShopMember(shopId);
+        allow list: if isShopMember(shopId);
+        allow create: if isValidId(notificationId) && isValidNotification(incoming()) &&
+          incoming().shopId == shopId && isShopMember(shopId);
+        allow update: if isValidId(notificationId) && isValidNotification(incoming()) &&
           incoming().shopId == existing().shopId && incoming().createdAt == existing().createdAt &&
           isShopMember(shopId) && incoming().diff(existing()).affectedKeys().hasOnly(['readStatus', 'updatedAt']);
-        allow delete: if isSignedIn() && isValidId(notificationId) && isShopAdmin(shopId);
+        allow delete: if isValidId(notificationId) && isShopAdmin(shopId);
       }
 
       match /activityLogs/{logId} {
-        allow get: if isSignedIn() && isValidId(logId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
-        allow create: if isSignedIn() && isValidId(logId) && isValidActivityLog(incoming()) &&
+        allow get: if isValidId(logId) && isShopMember(shopId);
+        allow list: if isShopMember(shopId);
+        allow create: if isValidId(logId) && isValidActivityLog(incoming()) &&
           incoming().shopId == shopId && incoming().actorUid == request.auth.uid &&
-          request.auth.uid in incoming().memberUids && isShopMember(shopId);
+          isShopMember(shopId);
         allow update, delete: if false;
       }
     }

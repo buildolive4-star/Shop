@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
@@ -73,7 +74,7 @@ import com.example.util.ReceiptAndExportUtil
 import com.example.util.tr
 import com.example.viewmodel.SmartShopViewModel
 
-private enum class SubScreen { NONE, CUSTOMERS, STAFF, SETTINGS }
+private enum class SubScreen { NONE, CUSTOMERS, STAFF, SETTINGS, AI_ASSISTANT }
 
 private data class NavTab(
     val id: String,
@@ -112,6 +113,11 @@ fun MainShopShell(
     val voiceParseState by viewModel.voiceParseState.collectAsStateWithLifecycle()
     val aiSuggestions by viewModel.aiSuggestions.collectAsStateWithLifecycle()
     val aiReportState by viewModel.aiReportState.collectAsStateWithLifecycle()
+    val aiBillAuditState by viewModel.aiBillAuditState.collectAsStateWithLifecycle()
+    val aiChatMessages by viewModel.aiChatMessages.collectAsStateWithLifecycle()
+    val aiStreamingReply by viewModel.aiStreamingReply.collectAsStateWithLifecycle()
+    val aiChatLoading by viewModel.aiChatLoading.collectAsStateWithLifecycle()
+    val aiChatError by viewModel.aiChatError.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -171,13 +177,23 @@ fun MainShopShell(
         }
         is UiState.Success -> {
             if (state.data.isEmpty() || activeShop == null) {
-                OnboardingShopScreen(
-                    isBusy = isBusy,
-                    userName = viewModel.currentUserName.ifBlank { "Shop Owner" },
-                    onCreateShop = { name, branch, addr, phone, gstin, tax, starter ->
-                        viewModel.createShop(name, branch, addr, phone, gstin, tax, starter)
-                    }
-                )
+                if (isAdmin) {
+                    OnboardingShopScreen(
+                        isBusy = isBusy,
+                        userName = viewModel.currentUserName.ifBlank { "Shop Admin" },
+                        onCreateShop = { name, branch, addr, phone, gstin, tax, starter ->
+                            viewModel.createShop(name, branch, addr, phone, gstin, tax, starter)
+                        }
+                    )
+                } else {
+                    StaffAccessPendingScreen(
+                        userEmail = viewModel.currentUserEmail,
+                        userName = viewModel.currentUserName,
+                        isBusy = isBusy,
+                        onRefresh = viewModel::refreshShopAccess,
+                        onSignOut = onSignOut
+                    )
+                }
                 return
             }
         }
@@ -264,6 +280,18 @@ fun MainShopShell(
                 onSignOut = onSignOut
             )
         }
+        SubScreen.AI_ASSISTANT -> {
+            AiAssistantScreen(
+                shop = shop,
+                messages = aiChatMessages,
+                streamingReply = aiStreamingReply,
+                isLoading = aiChatLoading,
+                errorMessage = aiChatError,
+                onAsk = viewModel::askAiAssistant,
+                onClear = viewModel::clearAiChat,
+                onBack = { activeSubScreen = SubScreen.NONE }
+            )
+        }
         SubScreen.NONE -> {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useRail = maxWidth >= 680.dp
@@ -343,6 +371,17 @@ fun MainShopShell(
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = { activeSubScreen = SubScreen.AI_ASSISTANT },
+                                    modifier = Modifier.testTag("top_ai_assistant_btn")
+                                ) {
+                                    Icon(
+                                        Icons.Default.AutoAwesome,
+                                        contentDescription = "Smart Shop AI Assistant",
+                                        tint = MaterialTheme.colorScheme.primary
                                     )
                                 }
 
@@ -456,7 +495,10 @@ fun MainShopShell(
                                     isBusy = isBusy,
                                     onResolvePendingPrice = viewModel::resolvePendingPrice,
                                     onApproveBill = viewModel::approveOrReviseBill,
-                                    onRejectOrReturnBill = viewModel::rejectOrReturnBill
+                                    onRejectOrReturnBill = viewModel::rejectOrReturnBill,
+                                    aiBillAuditState = aiBillAuditState,
+                                    onAuditBill = viewModel::auditBillWithAi,
+                                    onClearBillAudit = viewModel::clearBillAudit
                                 )
 
                                 "billing" -> StaffBillingScreen(
@@ -558,13 +600,22 @@ fun MainShopShell(
             bill = billToEdit,
             catalog = products,
             isBusy = isBusy,
-            onDismiss = { revisingBill = null },
+            aiBillAuditState = aiBillAuditState,
+            onAuditBill = { items, discount, taxPct ->
+                viewModel.auditBillWithAi(billToEdit, items, discount, taxPct)
+            },
+            onDismiss = {
+                viewModel.clearBillAudit()
+                revisingBill = null
+            },
             onApprove = { items, discount, taxPct, notes, method, payStatus, paid ->
+                viewModel.clearBillAudit()
                 viewModel.approveOrReviseBill(billToEdit, items, discount, taxPct, notes, method, payStatus, paid) {
                     revisingBill = null
                 }
             },
             onRejectOrReturn = { status, reason ->
+                viewModel.clearBillAudit()
                 viewModel.rejectOrReturnBill(billToEdit, status, reason) {
                     revisingBill = null
                 }

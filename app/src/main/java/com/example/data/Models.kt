@@ -24,6 +24,18 @@ enum class UserRole(val labelEn: String, val labelHi: String) {
     }
 }
 
+object AdminConfig {
+    val AUTHORIZED_ADMIN_EMAILS: Set<String> = setOf(
+        "daroo9009@gmail.com",
+        "buildolive4@gmail.com"
+    )
+
+    fun isAuthorizedAdmin(email: String?): Boolean {
+        val normalized = email?.trim()?.lowercase().orEmpty()
+        return normalized.isNotEmpty() && normalized in AUTHORIZED_ADMIN_EMAILS
+    }
+}
+
 enum class ProductStatus(val labelEn: String, val labelHi: String) {
     ACTIVE("Active", "सक्रिय"),
     INACTIVE("Inactive", "निष्क्रिय"),
@@ -342,4 +354,17 @@ data class AiBusinessReport(
     val salesAnalysis: String,
     val lowStockPredictions: List<String>,
     val recommendations: List<String>
+)
+
+data class AiChatMessage(
+    val id: String,
+    val isUser: Boolean,
+    val text: String
+)
+
+data class AiBillAuditResult(
+    val hasIssues: Boolean,
+    val riskLevel: String,
+    val summary: String,
+    val warnings: List<String>
 )

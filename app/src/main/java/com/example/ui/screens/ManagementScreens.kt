@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Store
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,6 +63,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.AdminConfig
 import com.example.data.Bill
 import com.example.data.Customer
 import com.example.data.Shop
@@ -361,6 +363,52 @@ fun StaffManagementScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    ),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.VerifiedUser,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = tr(lang, "Authorized Admins (Strictly 2)", "अधिकृत एडमिन (केवल 2)"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = AdminConfig.AUTHORIZED_ADMIN_EMAILS.joinToString("  •  "),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = SmartShopMono),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = tr(
+                                    lang,
+                                    "All other emails added below receive Staff access only (Create & Share Bills).",
+                                    "नीचे जोड़े गए अन्य सभी ईमेल को केवल स्टाफ एक्सेस (बिल बनाना और शेयर करना) मिलेगा।"
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
             if (staffList.isEmpty()) {
                 item {
                     EmptyStateCard(
@@ -442,11 +490,27 @@ fun StaffManagementScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    val canAssignAdminRole = AdminConfig.isAuthorizedAdmin(email)
+                    val availableRoles = if (canAssignAdminRole) UserRole.entries else listOf(UserRole.STAFF)
+                    if (!canAssignAdminRole && role != UserRole.STAFF) {
+                        role = UserRole.STAFF
+                    }
                     Text(tr(lang, "Role", "भूमिका"), style = MaterialTheme.typography.labelMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        UserRole.entries.forEach { r ->
+                        availableRoles.forEach { r ->
                             FilterChip(selected = role == r, onClick = { role = r }, label = { Text(tr(lang, r.labelEn, r.labelHi)) })
                         }
+                    }
+                    if (!canAssignAdminRole) {
+                        Text(
+                            text = tr(
+                                lang,
+                                "Only daroo9009@gmail.com and buildolive4@gmail.com can have Admin/Owner access.",
+                                "केवल daroo9009@gmail.com और buildolive4@gmail.com को ही एडमिन/मालिक एक्सेस मिल सकता है।"
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = active, onClick = { active = true }, label = { Text("ACTIVE") })
@@ -457,12 +521,13 @@ fun StaffManagementScreen(
             confirmButton = {
                 Button(onClick = {
                     if (name.isNotBlank()) {
-                        val perms = when (role) {
+                        val effectiveRole = if (AdminConfig.isAuthorizedAdmin(email)) role else UserRole.STAFF
+                        val perms = when (effectiveRole) {
                             UserRole.ADMIN -> listOf("ALL_ADMIN", "CREATE_BILL", "APPROVE_BILL", "MANAGE_PRODUCTS", "VIEW_REPORTS")
                             UserRole.OWNER -> listOf("VIEW_REPORTS", "VIEW_BILLS")
                             UserRole.STAFF -> listOf("CREATE_BILL", "VIEW_BILLS", "SHARE_BILL")
                         }
-                        onSaveStaff(editingStaff?.id, name, mobile, username, email, role, perms, if (active) "ACTIVE" else "INACTIVE")
+                        onSaveStaff(editingStaff?.id, name, mobile, username, email, effectiveRole, perms, if (active) "ACTIVE" else "INACTIVE")
                         showAdd = false
                         editingStaff = null
                     }
@@ -531,10 +596,12 @@ fun ShopSettingsScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                         Text(tr(lang, "Shops & Branches (${shops.size})", "दुकानें व ब्रांच (${shops.size})"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        TextButton(onClick = { showAddBranch = true }) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr(lang, "New Branch", "नई ब्रांच"))
+                        if (isAdmin) {
+                            TextButton(onClick = { showAddBranch = true }) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(tr(lang, "New Branch", "नई ब्रांच"))
+                            }
                         }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

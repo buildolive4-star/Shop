@@ -1,12 +1,17 @@
 package com.example.ai
 
 import android.util.Log
+import com.example.data.AiBillAuditResult
 import com.example.data.AiBusinessReport
+import com.example.data.AiChatMessage
 import com.example.data.Bill
+import com.example.data.BillLineItem
 import com.example.data.BillStatus
 import com.example.data.Customer
 import com.example.data.ParsedVoiceItem
+import com.example.data.PendingPriceRequest
 import com.example.data.Product
+import com.example.data.Shop
 import com.example.data.StaffMember
 import com.example.util.AppLanguage
 import com.google.firebase.Firebase
@@ -15,6 +20,8 @@ import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
@@ -67,6 +74,21 @@ class SmartShopAiService {
         )
     )
 
+    private val billAuditSchema = Schema.obj(
+        properties = mapOf(
+            "hasIssues" to Schema.boolean(description = "True if any pricing, quantity, margin, or duplicate mistake is detected"),
+            "riskLevel" to Schema.enumeration(
+                values = listOf("OK", "WARNING", "CRITICAL"),
+                description = "Overall accuracy risk level of the bill"
+            ),
+            "summary" to Schema.string(description = "Short 1-2 sentence audit verdict"),
+            "warnings" to Schema.array(
+                items = Schema.string(),
+                description = "Specific bullet warnings about mistakes, below-cost rates, unusual quantities, or missing rates"
+            )
+        )
+    )
+
     private val voiceModel by lazy {
         Firebase.ai.generativeModel(
             modelName = MODEL_NAME,
@@ -97,6 +119,38 @@ class SmartShopAiService {
         )
     }
 
+    private val billAuditModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = billAuditSchema
+            }
+        )
+    }
+
+    private val assistantModel by lazy {
+        Firebase.ai.generativeModel(modelName = MODEL_NAME)
+    }
+
+    private fun findCatalogFallbackMatch(spokenName: String, correctedName: String, catalog: List<Product>): Product? {
+        val queries = listOf(correctedName, spokenName)
+            .map { it.trim().lowercase() }
+            .filter { it.length >= 2 }
+        if (queries.isEmpty()) return null
+
+        return catalog.firstOrNull { prod ->
+            val pName = prod.name.lowercase()
+            val pHi = prod.nameHi.lowercase()
+            val kw = prod.searchKeywords.map { it.lowercase() }
+            queries.any { q ->
+                pName == q || pHi == q ||
+                    (q.length >= 3 && (pName.contains(q) || pHi.contains(q))) ||
+                    kw.any { it == q }
+            }
+        }
+    }
+
     suspend fun parseVoiceOrder(
         spokenText: String,
         catalog: List<Product>
@@ -105,15 +159,16 @@ class SmartShopAiService {
             return Result.failure(IllegalArgumentException("Please speak or enter items first."))
         }
         return try {
-            val catalogSummary = catalog.take(120).joinToString("\n") { p ->
+            val catalogSummary = catalog.take(150).joinToString("\n") { p ->
                 "- id=${p.id} | name=${p.name} | hi=${p.nameHi} | unit=${p.unit} | price=${p.sellingPrice} | keywords=${p.searchKeywords.joinToString(",")}"
             }
             val prompt = """
                 You are an expert Indian kirana & retail shop billing AI assistant.
-                Convert the staff's spoken Hindi, Hinglish, or English order into structured bill items.
-                Handle Hindi numbers ("पांच", "आधा", "ढाई", "पौने", "सवा", "दस", "दो"), spelling mistakes, and similar product detection.
-                Match each item to the closest catalog product ID ONLY if it clearly refers to that catalog item.
-                If an item is NOT in the catalog (e.g. a new oil brand or unlisted spice), set matchedProductId to "" so the admin can price it.
+                Convert the staff's spoken Hindi, Hinglish, or English order into accurate structured bill items with ZERO math or quantity mistakes.
+                - Understand Hindi numbers accurately: "पांच"=5, "दस"=10, "दो"=2, "आधा"=0.5, "पाव"=0.25, "डेढ़"=1.5, "ढाई"=2.5, "सवा"=1.25, "पौने दो"=1.75.
+                - Handle unit conversions sensibly (e.g., "500 gram" -> quantity=0.5, unit=KG if catalog unit is KG, or quantity=500, unit=Gram if unlisted).
+                - Match each item to the exact catalog product ID whenever it matches a catalog item (even with Hindi/English spelling typos like aata/atta/आटा, chawal/चावल, daal/दाल, cheeni/चीनी).
+                - If an item is NOT in the catalog, set matchedProductId to "" so Admin can price it under Pending Price.
 
                 SHOP CATALOG:
                 $catalogSummary
@@ -135,14 +190,17 @@ class SmartShopAiService {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
                     val matchedId = obj.optString("matchedProductId", "").trim()
-                    val catalogProd = catalogById[matchedId]
-                    val qty = obj.optDouble("quantity", 1.0).let { if (it <= 0.0 || it.isNaN()) 1.0 else it }
-                    val corrected = obj.optString("correctedName", obj.optString("spokenName", "")).trim()
+                    val spoken = obj.optString("spokenName", "").trim()
+                    val corrected = obj.optString("correctedName", spoken).trim()
                     if (corrected.isBlank()) continue
+
+                    val catalogProd = catalogById[matchedId]
+                        ?: findCatalogFallbackMatch(spoken, corrected, catalog)
+                    val qty = obj.optDouble("quantity", 1.0).let { if (it <= 0.0 || it.isNaN()) 1.0 else it }
 
                     parsed.add(
                         ParsedVoiceItem(
-                            spokenName = obj.optString("spokenName", corrected),
+                            spokenName = spoken.ifBlank { corrected },
                             correctedName = catalogProd?.let {
                                 if (it.nameHi.isNotBlank()) "${it.name} (${it.nameHi})" else it.name
                             } ?: corrected,
@@ -200,6 +258,72 @@ class SmartShopAiService {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Product suggestions failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun auditBillForMistakes(
+        bill: Bill,
+        editedItems: List<BillLineItem>,
+        discount: Double,
+        taxPercent: Double,
+        catalog: List<Product>,
+        language: AppLanguage
+    ): Result<AiBillAuditResult> {
+        return try {
+            val catalogById = catalog.associateBy { it.id }
+            val linesText = editedItems.joinToString("\n") { line ->
+                val cat = catalogById[line.productId]
+                val costInfo = if (cat != null) "catalogSell=₹${cat.sellingPrice}, cost=₹${cat.purchasePrice}, stock=${cat.stockQuantity}" else "unlisted"
+                "- ${line.productName}: qty=${line.quantity} ${line.unit}, rate=₹${line.rate}, total=₹${line.quantity * line.rate}, resolved=${line.priceResolved} ($costInfo)"
+            }
+            val langInstruction = if (language == AppLanguage.HINDI) {
+                "Respond in clear, simple Hindi (Devanagari) with ₹ numbers."
+            } else {
+                "Respond in clear, concise English with ₹ numbers."
+            }
+            val prompt = """
+                You are a zero-mistake retail billing auditor for Smart Shop.
+                Audit this bill BEFORE the Admin approves it. Check for:
+                1. Any item with rate <= 0 or unresolved price.
+                2. Selling rate LOWER than purchase cost (loss risk!) or very different (>30%) from catalog selling price.
+                3. Unusually high or typo quantities (e.g. 500 KG instead of 5 KG) or exceeding available stock.
+                4. Duplicate line items or excessive discount (>25% of subtotal).
+                If everything looks accurate and profitable, set hasIssues=false and riskLevel="OK".
+                $langInstruction
+
+                BILL: ${bill.billNumber} | Customer: ${bill.customerName} | Staff: ${bill.staffName}
+                Discount: ₹$discount | Tax: $taxPercent%
+                ITEMS:
+                $linesText
+            """.trimIndent()
+
+            val response = withTimeout(45_000L) {
+                billAuditModel.generateContent(prompt)
+            }
+            val json = JSONObject(response.text ?: throw IllegalStateException("Empty AI audit response"))
+            val warnings = mutableListOf<String>()
+            json.optJSONArray("warnings")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val w = arr.optString(i).trim()
+                    if (w.isNotBlank()) warnings.add(w)
+                }
+            }
+            Result.success(
+                AiBillAuditResult(
+                    hasIssues = json.optBoolean("hasIssues", warnings.isNotEmpty()),
+                    riskLevel = json.optString("riskLevel", if (warnings.isEmpty()) "OK" else "WARNING"),
+                    summary = json.optString("summary", ""),
+                    warnings = warnings
+                )
+            )
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Bill audit timed out", e)
+            Result.failure(Exception("AI check timed out. Please try again."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Bill audit failed", e)
             Result.failure(e)
         }
     }
@@ -288,6 +412,70 @@ class SmartShopAiService {
         } catch (e: Exception) {
             Log.e(TAG, "AI Business Report failed", e)
             Result.failure(e)
+        }
+    }
+
+    fun streamShopAssistantAnswer(
+        question: String,
+        history: List<AiChatMessage>,
+        shop: Shop,
+        bills: List<Bill>,
+        products: List<Product>,
+        customers: List<Customer>,
+        pendingPrices: List<PendingPriceRequest>,
+        staff: List<StaffMember>,
+        language: AppLanguage
+    ): Flow<String> = flow {
+        val approved = bills.filter { BillStatus.fromRaw(it.status) == BillStatus.APPROVED }
+        val pendingBills = bills.filter {
+            val s = BillStatus.fromRaw(it.status)
+            s == BillStatus.PENDING_APPROVAL || s == BillStatus.PENDING_PRICE
+        }
+        val lowStock = products.filter { it.stockQuantity <= it.minStockAlert }
+        val lossOrZeroMargin = products.filter { it.purchasePrice > 0 && it.sellingPrice <= it.purchasePrice }
+        val udhaarCustomers = customers.filter { it.udhaarBalance > 0.0 }.sortedByDescending { it.udhaarBalance }
+        val recentHistory = history.takeLast(6).joinToString("\n") { msg ->
+            "${if (msg.isUser) "User" else "Assistant"}: ${msg.text}"
+        }
+        val langRule = if (language == AppLanguage.HINDI) {
+            "Answer in clear, helpful Hindi (or Hinglish if the user asks in Hinglish) with exact ₹ figures and bullet points."
+        } else {
+            "Answer in clear, helpful English with exact ₹ figures and bullet points."
+        }
+
+        val prompt = """
+            You are Smart Shop AI — an accurate, zero-mistake shop management assistant for "${shop.shopName}" (${shop.branchName}).
+            Base EVERY number strictly on the LIVE SHOP DATA below. Never invent fake numbers.
+            $langRule
+
+            LIVE SHOP DATA:
+            - Total Products: ${products.size} | Low Stock (${lowStock.size}): ${lowStock.take(15).joinToString { "${it.name} (${it.stockQuantity}/${it.minStockAlert} ${it.unit})" }.ifBlank { "None" }}
+            - Loss/Zero-Margin Pricing Risks: ${lossOrZeroMargin.take(10).joinToString { "${it.name}: cost ₹${it.purchasePrice}, sell ₹${it.sellingPrice}" }.ifBlank { "None" }}
+            - Approved Bills: ${approved.size} | Total Approved Sales: ₹${approved.sumOf { it.grandTotal }}
+            - Pending Approval/Price Bills (${pendingBills.size}): ${pendingBills.take(10).joinToString { "${it.billNumber} (${it.customerName}, ${it.status})" }.ifBlank { "None" }}
+            - Pending Price Items (${pendingPrices.count { it.status == "PENDING" }}): ${pendingPrices.filter { it.status == "PENDING" }.take(10).joinToString { "${it.productName} ${it.quantity} ${it.unit}" }.ifBlank { "None" }}
+            - Customer Udhaar (${udhaarCustomers.size} customers, Total ₹${udhaarCustomers.sumOf { it.udhaarBalance }}): ${udhaarCustomers.take(10).joinToString { "${it.name}: ₹${it.udhaarBalance}" }.ifBlank { "None" }}
+            - Active Staff (${staff.count { it.status == "ACTIVE" }}): ${staff.take(10).joinToString { "${it.name} (${it.billsCreatedCount} bills, ₹${it.totalSalesAmount})" }.ifBlank { "None" }}
+
+            CONVERSATION HISTORY:
+            ${recentHistory.ifBlank { "New conversation" }}
+
+            USER QUESTION:
+            $question
+        """.trimIndent()
+
+        val accumulated = StringBuilder()
+        withTimeout(60_000L) {
+            assistantModel.generateContentStream(prompt).collect { chunk ->
+                val text = chunk.text.orEmpty()
+                if (text.isNotEmpty()) {
+                    accumulated.append(text)
+                    emit(accumulated.toString())
+                }
+            }
+        }
+        if (accumulated.isBlank()) {
+            throw IllegalStateException("AI returned an empty response. Please try again.")
         }
     }
 }
