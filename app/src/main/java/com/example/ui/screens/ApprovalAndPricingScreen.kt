@@ -771,14 +771,16 @@ fun AdminBillApprovalDialog(
                     when (aiBillAuditState) {
                         is UiState.Success -> {
                             val audit = aiBillAuditState.data
+                            val isCritical = audit.riskLevel.equals("CRITICAL", ignoreCase = true) ||
+                                audit.riskLevel.equals("HIGH", ignoreCase = true)
                             val bgColor = when {
                                 !audit.hasIssues -> Color(0xFFE8F5E9)
-                                audit.riskLevel.equals("HIGH", ignoreCase = true) -> Color(0xFFFFEBEE)
+                                isCritical -> Color(0xFFFFEBEE)
                                 else -> Color(0xFFFFF8E1)
                             }
                             val accentColor = when {
                                 !audit.hasIssues -> StatusApproved
-                                audit.riskLevel.equals("HIGH", ignoreCase = true) -> StatusRejected
+                                isCritical -> StatusRejected
                                 else -> StatusPending
                             }
                             Surface(

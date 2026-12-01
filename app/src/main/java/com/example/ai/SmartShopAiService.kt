@@ -15,18 +15,21 @@ import com.example.data.Shop
 import com.example.data.StaffMember
 import com.example.util.AppLanguage
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 private const val TAG = "SmartShopAiService"
-private const val MODEL_NAME = "gemini-3.8-flash"
+private const val MODEL_PRIMARY = "gemini-3.8-flash"
+private const val MODEL_FAST_LITE = "gemini-3.5-flash-lite"
 
 class SmartShopAiService {
 
@@ -89,48 +92,97 @@ class SmartShopAiService {
         )
     )
 
-    private val voiceModel by lazy {
+    private fun jsonModel(modelName: String, schema: Schema): GenerativeModel =
         Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
+            modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
-                responseSchema = voiceOrderSchema
+                responseSchema = schema
             }
         )
-    }
 
-    private val suggestionModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = suggestionSchema
+    // Voice & suggestions prioritize ultra-fast high-volume Flash-Lite, with automatic Flash fallback
+    private val voiceLiteModel by lazy { jsonModel(MODEL_FAST_LITE, voiceOrderSchema) }
+    private val voicePrimaryModel by lazy { jsonModel(MODEL_PRIMARY, voiceOrderSchema) }
+
+    private val suggestionLiteModel by lazy { jsonModel(MODEL_FAST_LITE, suggestionSchema) }
+    private val suggestionPrimaryModel by lazy { jsonModel(MODEL_PRIMARY, suggestionSchema) }
+
+    // Reports, audits & assistant prioritize Flash, with automatic instant failover to Flash-Lite
+    private val insightsPrimaryModel by lazy { jsonModel(MODEL_PRIMARY, insightsSchema) }
+    private val insightsLiteModel by lazy { jsonModel(MODEL_FAST_LITE, insightsSchema) }
+
+    private val billAuditPrimaryModel by lazy { jsonModel(MODEL_PRIMARY, billAuditSchema) }
+    private val billAuditLiteModel by lazy { jsonModel(MODEL_FAST_LITE, billAuditSchema) }
+
+    private val assistantPrimaryModel by lazy { Firebase.ai.generativeModel(modelName = MODEL_PRIMARY) }
+    private val assistantLiteModel by lazy { Firebase.ai.generativeModel(modelName = MODEL_FAST_LITE) }
+
+    private fun isTransientDemandError(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            val msg = current.message?.lowercase().orEmpty()
+            if (
+                msg.contains("high demand") ||
+                msg.contains("overloaded") ||
+                msg.contains("unavailable") ||
+                msg.contains("503") ||
+                msg.contains("429") ||
+                msg.contains("resource exhausted") ||
+                msg.contains("rate limit") ||
+                msg.contains("try again") ||
+                msg.contains("temporarily")
+            ) {
+                return true
             }
-        )
+            current = current.cause
+        }
+        return false
     }
 
-    private val insightsModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = insightsSchema
+    /**
+     * Executes Firebase AI Logic generation across primary + fallback Gemini 3 models with automatic
+     * failover and brief backoff on transient high-demand / 503 spikes.
+     */
+    private suspend fun generateJsonWithFailover(
+        prompt: String,
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        timeoutMs: Long = 60_000L
+    ): String {
+        val attempts = listOf(
+            "primary" to primary,
+            "fallback" to fallback,
+            "fallback-retry" to fallback
+        )
+        var lastError: Exception? = null
+        return withTimeout(timeoutMs) {
+            for ((index, entry) in attempts.withIndex()) {
+                val (label, model) = entry
+                try {
+                    val response = model.generateContent(prompt)
+                    val text = response.text
+                    if (!text.isNullOrBlank()) {
+                        return@withTimeout text
+                    }
+                    lastError = IllegalStateException("AI returned an empty response.")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    Log.w(TAG, "AI attempt '$label' failed: ${e.localizedMessage}")
+                    val transient = isTransientDemandError(e)
+                    // Non-transient error (e.g. App Check / offline): fail over once to backup model, don't retry same model twice
+                    if (!transient && index >= 1) {
+                        throw e
+                    }
+                    if (index == 1) {
+                        delay(1_200L)
+                    }
+                }
             }
-        )
-    }
-
-    private val billAuditModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = MODEL_NAME,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = billAuditSchema
-            }
-        )
-    }
-
-    private val assistantModel by lazy {
-        Firebase.ai.generativeModel(modelName = MODEL_NAME)
+            throw (lastError ?: IllegalStateException("AI service is temporarily busy. Please try again."))
+        }
     }
 
     private fun findCatalogFallbackMatch(spokenName: String, correctedName: String, catalog: List<Product>): Product? {
@@ -177,10 +229,12 @@ class SmartShopAiService {
                 "$spokenText"
             """.trimIndent()
 
-            val response = withTimeout(60_000L) {
-                voiceModel.generateContent(prompt)
-            }
-            val jsonText = response.text ?: throw IllegalStateException("AI returned an empty response.")
+            val jsonText = generateJsonWithFailover(
+                prompt = prompt,
+                primary = voiceLiteModel,
+                fallback = voicePrimaryModel,
+                timeoutMs = 60_000L
+            )
             val root = JSONObject(jsonText)
             val arr = root.optJSONArray("items")
             val catalogById = catalog.associateBy { it.id }
@@ -241,10 +295,13 @@ class SmartShopAiService {
                 CATALOG:
                 $catalogSummary
             """.trimIndent()
-            val response = withTimeout(45_000L) {
-                suggestionModel.generateContent(prompt)
-            }
-            val json = JSONObject(response.text ?: "{}")
+            val jsonText = generateJsonWithFailover(
+                prompt = prompt,
+                primary = suggestionLiteModel,
+                fallback = suggestionPrimaryModel,
+                timeoutMs = 45_000L
+            )
+            val json = JSONObject(jsonText)
             val ids = json.optJSONArray("productIds")
             val byId = catalog.associateBy { it.id }
             val result = mutableListOf<Product>()
@@ -298,10 +355,13 @@ class SmartShopAiService {
                 $linesText
             """.trimIndent()
 
-            val response = withTimeout(45_000L) {
-                billAuditModel.generateContent(prompt)
-            }
-            val json = JSONObject(response.text ?: throw IllegalStateException("Empty AI audit response"))
+            val jsonText = generateJsonWithFailover(
+                prompt = prompt,
+                primary = billAuditPrimaryModel,
+                fallback = billAuditLiteModel,
+                timeoutMs = 45_000L
+            )
+            val json = JSONObject(jsonText)
             val warnings = mutableListOf<String>()
             json.optJSONArray("warnings")?.let { arr ->
                 for (i in 0 until arr.length()) {
@@ -384,10 +444,13 @@ class SmartShopAiService {
                 Provide a daily summary, sales analysis, low stock predictions, and practical recommendations.
             """.trimIndent()
 
-            val response = withTimeout(60_000L) {
-                insightsModel.generateContent(prompt)
-            }
-            val json = JSONObject(response.text ?: throw IllegalStateException("Empty AI report"))
+            val jsonText = generateJsonWithFailover(
+                prompt = prompt,
+                primary = insightsPrimaryModel,
+                fallback = insightsLiteModel,
+                timeoutMs = 60_000L
+            )
+            val json = JSONObject(jsonText)
             val lowStock = mutableListOf<String>()
             json.optJSONArray("lowStockPredictions")?.let { arr ->
                 for (i in 0 until arr.length()) lowStock.add(arr.optString(i))
@@ -464,18 +527,53 @@ class SmartShopAiService {
             $question
         """.trimIndent()
 
-        val accumulated = StringBuilder()
+        val streamCandidates = listOf(
+            "primary" to assistantPrimaryModel,
+            "lite-fallback" to assistantLiteModel,
+            "lite-retry" to assistantLiteModel
+        )
+        var lastError: Exception? = null
+        var succeeded = false
+
         withTimeout(60_000L) {
-            assistantModel.generateContentStream(prompt).collect { chunk ->
-                val text = chunk.text.orEmpty()
-                if (text.isNotEmpty()) {
-                    accumulated.append(text)
-                    emit(accumulated.toString())
+            for ((index, entry) in streamCandidates.withIndex()) {
+                val (label, model) = entry
+                val accumulated = StringBuilder()
+                try {
+                    model.generateContentStream(prompt).collect { chunk ->
+                        val text = chunk.text.orEmpty()
+                        if (text.isNotEmpty()) {
+                            accumulated.append(text)
+                            emit(accumulated.toString())
+                        }
+                    }
+                    if (accumulated.isNotBlank()) {
+                        succeeded = true
+                        break
+                    }
+                    lastError = IllegalStateException("AI returned an empty response. Please try again.")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    Log.w(TAG, "AI Assistant stream attempt '$label' failed: ${e.localizedMessage}")
+                    if (accumulated.isNotBlank()) {
+                        // Already streamed partial output; don't overwrite with duplicate attempt
+                        succeeded = true
+                        break
+                    }
+                    if (!isTransientDemandError(e) && index >= 1) {
+                        throw e
+                    }
+                    if (index == 1) {
+                        delay(1_200L)
+                    }
                 }
             }
         }
-        if (accumulated.isBlank()) {
-            throw IllegalStateException("AI returned an empty response. Please try again.")
+
+        if (!succeeded) {
+            throw (lastError ?: IllegalStateException("AI returned an empty response. Please try again."))
         }
     }
 }
