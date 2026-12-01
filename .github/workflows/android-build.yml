@@ -42,17 +42,50 @@ jobs:
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -f "debug.keystore.base64" ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
-            echo "Restored debug.keystore from debug.keystore.base64"
-          elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
-            echo "Restored debug.keystore from DEBUG_KEYSTORE_BASE64 secret"
-          else
-            echo "::error::debug.keystore.base64 is missing! Google Sign-In requires the registered debug keystore."
+          python3 - <<'PY'
+          import base64, os, sys
+
+          if os.path.isfile("debug.keystore.base64"):
+              raw = open("debug.keystore.base64", "r", encoding="utf-8").read()
+              source = "debug.keystore.base64 file"
+          elif os.environ.get("DEBUG_KEYSTORE_BASE64", "").strip():
+              raw = os.environ["DEBUG_KEYSTORE_BASE64"]
+              source = "DEBUG_KEYSTORE_BASE64 secret"
+          else:
+              print("::error::Missing debug keystore! Commit debug.keystore.base64 or set the DEBUG_KEYSTORE_BASE64 GitHub secret.", file=sys.stderr)
+              sys.exit(1)
+
+          cleaned = "".join(raw.split())
+          # Auto-fix missing base64 padding if user missed trailing '='
+          pad = (-len(cleaned)) % 4
+          if pad:
+              cleaned += "=" * pad
+
+          try:
+              data = base64.b64decode(cleaned, validate=False)
+          except Exception as exc:
+              print(f"::error::Could not decode Base64 from {source}: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          if data.lstrip().startswith(b"{"):
+              print(f"::error::{source} contains JSON (looks like google-services.json), NOT debug.keystore! Paste the debug.keystore Base64 into DEBUG_KEYSTORE_BASE64.", file=sys.stderr)
+              sys.exit(1)
+
+          if len(data) < 500:
+              print(f"::error::{source} decoded to only {len(data)} bytes — it looks truncated or invalid.", file=sys.stderr)
+              sys.exit(1)
+
+          with open("debug.keystore", "wb") as f:
+              f.write(data)
+          print(f"Restored debug.keystore ({len(data)} bytes) from {source}.")
+          PY
+
+          if ! KEYTOOL_OUT=$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android 2>&1); then
+            echo "::error::Invalid debug.keystore! keytool failed with:"
+            echo "$KEYTOOL_OUT"
             exit 1
           fi
-          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:"
+          echo "$KEYTOOL_OUT" | grep -E "SHA1:|SHA256:" || true
 
       - name: Configure google-services.json from GitHub Secret
         env:
